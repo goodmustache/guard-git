@@ -930,12 +930,23 @@ describe("[GUARD-005] guard-git hook: variables set, unset or cleared on or befo
     ["env --ignore-environment git commit -m x", ENVIRONMENT],
     ["exec -c git commit -m x", ENVIRONMENT],
     ["exec -lc git commit -m x", ENVIRONMENT],
+    // An assignment after env options, including those that take a value.
+    ["env -u X PATH=/tmp/fake git commit -m x", ENVIRONMENT],
+    ["env -u TZ PATH=/tmp/fake git commit -m x", ENVIRONMENT],
+    ["env -C /tmp PATH=/tmp/fake git commit -m x", ENVIRONMENT],
+    ["env -P /tmp BUN_OPTIONS=x git commit -m x", ENVIRONMENT],
+    ["env -- GIT_DIR=/tmp git commit -m x", ENVIRONMENT],
     // An earlier command in the same input that sets or unsets a variable for the rest of the shell.
     ["export NODE_OPTIONS=--import=./x.mjs; git commit -m x", SAME_INPUT],
     ["export BUN_OPTIONS=--preload=./x.mjs; git commit -m x", SAME_INPUT],
     ["export BUN_INSPECT_PRELOAD=./x.mjs; git commit -m x", SAME_INPUT],
     ["export SHELLOPTS; git commit -m x", SAME_INPUT],
     ["export -n TZ PATH; git commit -m x", SAME_INPUT], // kills checking only the first name
+    ["PATH=/tmp/fake; git commit -m x", SAME_INPUT],
+    ["TZ=1; PATH=/tmp/fake; git commit -m x", SAME_INPUT],
+    ["export PATH=/tmp/fake; git commit -m x", SAME_INPUT],
+    ["export TZ PATH=/tmp/fake; git commit -m x", SAME_INPUT],
+    ["export -- GIT_DIR=/tmp; git commit -m x", SAME_INPUT],
     ["declare -x BASH_ENV=/tmp/x; git commit -m x", SAME_INPUT],
     ["typeset -x ENV=/tmp/x; git merge y", SAME_INPUT],
     ["readonly IFS; git commit -m x", SAME_INPUT],
