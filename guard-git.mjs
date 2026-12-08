@@ -397,13 +397,16 @@ const HARMLESS = new Set([...READS, "cd", "chdir", "pushd", "popd", "pwd", "echo
 const HARMLESS_GIT = new Set(["status", "log", "diff", "show", "add", "stage", "commit"]);
 
 /**
- * True if the command `name` with arguments `words` only reads (READS): nothing is `assigned` before it (`LESSOPEN` makes
- * less run a command, `RIPGREP_CONFIG_PATH` gives rg options), and it isn't rg with `--pre`, which runs a command.
+ * True if the command `name` with arguments `args` (tokens) only reads (READS): nothing is `assigned` before it
+ * (`LESSOPEN` makes less run a command, `RIPGREP_CONFIG_PATH` gives rg options), and it isn't rg with `--pre`, which runs
+ * a command, or with a word that can expand to `--pre`: one that holds a parameter expansion or a substitution, wherever
+ * in it they are (`--pre$X`, `"$X"--pre`, `"$P"`). A READS command that isn't readsOnly runs a command, so it counts as
+ * a change (checkCommand) wherever it runs, whatever it names.
  */
-function readsOnly(name, words, assigned) {
+function readsOnly(name, args, assigned) {
   if (!READS.has(name) || assigned) return false;
   // Any word, even after `--`: an option can take `--` as its value (`rg -e -- --pre cmd`).
-  return name !== "rg" || !words.some((w) => w === "--pre" || w.startsWith("--pre="));
+  return name !== "rg" || !args.some((t) => t.word === "--pre" || t.word.startsWith("--pre=") || t.dynamic || /\$[\w@*#?!${-]/.test(t.word));
 }
 // A path segment that is, or is in, a protected path (GUARD-006's guard-git/ and scripts, and .git/) of the host or one of its worktrees.
 const PROTECTED_SEGMENT = /(^|\/)(guard-git|githooks|\.git)(\/|$)/i;
@@ -813,7 +816,11 @@ function checkCommand(tokens, state) {
   if (moves !== undefined) return moves;
   const blocked = checkGit(tokens.slice(i), name, setsEnvironment, state);
   if (blocked !== undefined) return blocked;
-  if (setsVariable(name, words.slice(i + 1)) || (!readsOnly(name, words.slice(i + 1), assigned) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))) {
+  if (
+    setsVariable(name, words.slice(i + 1)) ||
+    (READS.has(name) && !readsOnly(name, tokens.slice(i + 1), assigned)) ||
+    (!readsOnly(name, tokens.slice(i + 1), assigned) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))
+  ) {
     state.changed = true;
   }
   // From inside a protected path, any command that may write, name nothing the hook reads: `rm -rf .`, `find . -delete`.
@@ -829,7 +836,7 @@ function checkCommand(tokens, state) {
  * READS command only when readsOnly, with `assigned` saying whether anything is set or unset before it.
  */
 function changesNothing(tokens, name, assigned) {
-  if ((HARMLESS.has(name) && !READS.has(name)) || readsOnly(name, tokens.slice(1).map((t) => t.word), assigned)) return true;
+  if ((HARMLESS.has(name) && !READS.has(name)) || readsOnly(name, tokens.slice(1), assigned)) return true;
   if (name.toLowerCase() === "git") return HARMLESS_GIT.has(gitInvocation(tokens.slice(1).map((t) => t.word)).subcommand);
   return name.toLowerCase().startsWith("git-") && HARMLESS_GIT.has(name.slice(4));
 }

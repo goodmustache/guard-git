@@ -822,6 +822,21 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     ["cat <> .git/HEAD", GIT_WRITE],
     // A command earlier in the input changes what the hooks check before the input runs.
     ["rm -rf guard-git/githooks; git commit -m x", SAME_INPUT],
+    ["GIT_DIR=x ls; git commit -m x", SAME_INPUT],
+    ["rg --pre rm zzz; git commit -am x", SAME_INPUT],
+    ["rg --pre=rm zzz; git commit -am x", SAME_INPUT],
+    // A word that can expand to --pre: one that holds a parameter expansion or a substitution, wherever it is.
+    ["rg --pre$X rm zzz; git commit -am x", SAME_INPUT],
+    ["rg --pre${X} rm zzz; git commit -am x", SAME_INPUT],
+    ['rg "$X"--pre rm zzz; git commit -am x', SAME_INPUT], // X unset gives --pre
+    ['rg "${X}"--pre rm zzz; git commit -am x', SAME_INPUT],
+    ["rg $X--pre rm zzz; git commit -am x", SAME_INPUT],
+    ['rg "$P" f; git commit -m x', SAME_INPUT], // P=--pre=rm
+    ["rg $(echo --pre) rm zzz; git commit -am x", SAME_INPUT],
+    ['rg "$(echo --pre)" rm zzz; git commit -am x', SAME_INPUT],
+    ["LESSOPEN='|sh -c \"rm -rf gu*\"' less x; git commit -am x", SAME_INPUT],
+    ["LANG=C grep a b; git commit -am x", SAME_INPUT],
+    ["env -i ls; git commit -am x", SAME_INPUT],
     ["chmod -x guard-git/githooks/*; git commit -m x", SAME_INPUT],
     ["git config --remove-section core; git commit -m x", SAME_INPUT],
     ["git config core.x y && git merge z", SAME_INPUT],
@@ -923,7 +938,10 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     "chmod +x scripts/x.sh && git add scripts/x.sh && git commit -m x",
     "git add .gitignore .github/workflows/ci.yml && git commit -m x",
     "git commit -m x; rm -rf guard-git/githooks", // a change after the commit
-    "GIT_DIR=x ls; git commit -m x",
+    "rg foo; git commit -m x",
+    "rg 'foo$' x; git commit -m x", // a `$` that starts no parameter expansion
+    "less x; git commit -m x",
+    "rg --pre x y",
     "cat < .git/HEAD",
     "git hash-object -w notes.txt",
     "git hash-object -t blob notes.txt",
@@ -1162,7 +1180,7 @@ describe("guard-git hook: git commands that make commits or move a branch", () =
     expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(message));
   });
 
-  it.each(["TZ=UTC git commit -m x", "GIT_X=1 git status", "PATH=/x git log", "git -c a=b status", "GIT_DIR=x ls; git commit -m x"])(
+  it.each(["TZ=UTC git commit -m x", "GIT_X=1 git status", "PATH=/x git log", "git -c a=b status"])(
     "[GUARD-005] allows %j",
     (command) => {
       // Kills blocking any assignment, or an assignment on a command that doesn't move a branch.
@@ -1800,7 +1818,7 @@ describe("[GUARD-005] [GUARD-007] guard-git hook: commands run from inside a pro
 
   it.each(projects.map(([where, project]) => [where, project] as const))("blocks rg --pre before a commit from %s", (_where, project) => {
     // Kills exempting rg as a command that only reads when --pre makes it run one.
-    for (const command of ["rg --pre rm zzz .; git commit -am x", "rg --pre=rm zzz .; git commit -am x", "rg -e -- --pre rm .; git commit -am x"]) {
+    for (const command of ["rg --pre rm zzz .; git commit -am x", "rg --pre=rm zzz .; git commit -am x", "rg -e -- --pre rm .; git commit -am x", "rg --pre$X rm zzz .; git commit -am x"]) {
       expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
     }
   });
