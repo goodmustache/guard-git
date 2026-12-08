@@ -5,7 +5,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { escapeForLog } from "../log.mjs";
+import { errorForLog, escapeForLog } from "../log.mjs";
 import { testEnv } from "./helpers/env.ts";
 import { host } from "./helpers/host.ts";
 import { root } from "./helpers/repo.ts";
@@ -326,11 +326,15 @@ describe("guard-git hook: git commit", () => {
     expect(result.stdout).toBe("");
     const gitErr = spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: broken, env: testEnv(), encoding: "utf8" }).stderr.trim();
     expect(result.stderr).toBe(`Blocked by guard-git/guard-git.mjs: could not read core.hooksPath (git exited 128: ${escapeForLog(gitErr)}), ${SETUP}\n`);
-    const missing = spawnHook("git commit -m x", { project: join(tempDir("guard-git-"), "missing") });
+    const gone = join(tempDir("guard-git-"), "missing");
+    const missing = spawnHook("git commit -m x", { project: gone });
     expect(missing.status).toBe(2);
-    expect(missing.stderr).toMatch(
-      /^Blocked by guard-git\/guard-git\.mjs: could not read core\.hooksPath \(".*ENOENT.*"\), so the git hooks in guard-git\/githooks\//,
-    );
+    const { error } = spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: gone, env: testEnv() });
+    // A missing git binary reports a different message from a missing directory.
+    const noBinary = spawnSync("git", ["config", "--get", "core.hooksPath"], { cwd: root, env: { ...testEnv(), PATH: join(tempDir("guard-git-"), "bin") } }).error;
+    expect(noBinary?.message).toBeDefined();
+    expect(error?.message).not.toBe(noBinary?.message);
+    expect(missing.stderr).toBe(`Blocked by guard-git/guard-git.mjs: could not read core.hooksPath (${errorForLog(error)}), ${SETUP}\n`);
   });
 
   it("[GUARD-007] reads core.hooksPath in CLAUDE_PROJECT_DIR, or else the current directory", () => {
