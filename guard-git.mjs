@@ -610,7 +610,7 @@ const KEEPS =
 const ENVIRONMENT = `setting, unsetting or clearing a variable other than ${KEEPS} is not allowed on a git command that makes commits or moves a branch: git and the hooks' sh and bun read others that can turn off ${HOOKS}.`;
 const HASH_OBJECT = `\`git hash-object -t\` with a type other than blob or tree is not allowed: it can make a commit that skips ${SKIPS}.`;
 const GIT_WRITE = `a redirection into .git/ is not allowed: it can move a branch without ${HOOKS}.`;
-const SAME_INPUT = `a git command that makes commits or moves a branch is not allowed after a command in the same input that writes git config, sets or unsets a variable other than ${KEEPS}, or names .git, guard-git, a git config file or a script the hooks run: ${HOOKS} are checked before the input runs. Run that command on its own first.`;
+const SAME_INPUT = `a git command that makes commits or moves a branch is not allowed after a command in the same input that can change what the hooks check or runs a command they don't check: one that writes git config; runs git with -c, --config-env, --exec-path, --git-dir, --work-tree or --bare, or with a variable, a substitution or a glob before its subcommand; runs git add or update-index with --chmod; sets, unsets or clears a variable other than ${KEEPS}; runs rg with --pre; or names .git, guard-git, a git config file or a script the hooks run: ${HOOKS} are checked before the input runs. Run that command on its own first.`;
 // A path in .git/.
 const IN_GIT_DIR = /(^|\/)\.git(\/|$)/i;
 // Words that name .git, guard-git or a file in it that the hook or the githooks load (guard-git.mjs, forbidden.mjs, log.mjs,
@@ -868,8 +868,7 @@ function checkCommand(tokens, state) {
   if (blocked !== undefined) return blocked;
   if (
     setsVariable(name, words.slice(i + 1)) ||
-    (READS.has(name) && !readsOnly(name, tokens.slice(i + 1), assigned)) ||
-    (!readsOnly(name, tokens.slice(i + 1), assigned) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))
+    (READS.has(name) ? !readsOnly(name, tokens.slice(i + 1), assigned) : (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))
   ) {
     state.changed = true;
   }

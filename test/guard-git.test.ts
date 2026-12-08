@@ -76,7 +76,7 @@ const UNPARSABLE =
 const READS_PATHS = "`git add --pathspec-from-file`, `git update-index --index-info` and `git update-index --add --stdin` are not allowed: the hook can't check the paths they read.";
 const HASH_OBJECT = `\`git hash-object -t\` with a type other than blob or tree is not allowed: it can make a commit that skips ${SKIPS}.`;
 const GIT_WRITE = `a redirection into .git/ is not allowed: it can move a branch without ${HOOKS}.`;
-const SAME_INPUT = `a git command that makes commits or moves a branch is not allowed after a command in the same input that writes git config, sets or unsets a variable other than ${KEEPS}, or names .git, guard-git, a git config file or a script the hooks run: ${HOOKS} are checked before the input runs. Run that command on its own first.`;
+const SAME_INPUT = `a git command that makes commits or moves a branch is not allowed after a command in the same input that can change what the hooks check or runs a command they don't check: one that writes git config; runs git with -c, --config-env, --exec-path, --git-dir, --work-tree or --bare, or with a variable, a substitution or a glob before its subcommand; runs git add or update-index with --chmod; sets, unsets or clears a variable other than ${KEEPS}; runs rg with --pre; or names .git, guard-git, a git config file or a script the hooks run: ${HOOKS} are checked before the input runs. Run that command on its own first.`;
 const FLAGGED = `${GUARDED} include a file that git is told not to check for changes (assume-unchanged or skip-worktree), so ${HOOKS} may not run as committed. Ask the user to run this command.`;
 
 /** Every spelling of `--force` that `git add` accepts: git takes any unambiguous prefix of a long option. */
@@ -1049,11 +1049,6 @@ describe("[GUARD-005] guard-git hook: variables set, unset or cleared on or befo
     ["GIT_CONFIG_GLOBAL=/tmp/x git commit -m x", ENVIRONMENT],
     ["GIT_EXEC_PATH=/tmp git am x", ENVIRONMENT],
     ["LD_PRELOAD=/tmp/x.so git commit -m x", ENVIRONMENT],
-    // The exec path comes first on the hooks' PATH, so they would run its bun.
-    ["git --exec-path=/tmp/e commit -m x", CONFIG],
-    ["git --exec-path=/tmp/e branch; git commit -m x", CONFIG],
-    ["git --exec-path=/tmp/e stash list; git commit -m x", CONFIG],
-    ["git --exec-path=/tmp/e subtree x; git commit -m x", CONFIG],
     ["DYLD_INSERT_LIBRARIES=/tmp/x.dylib git commit -m x", ENVIRONMENT],
     ["FOO=1 git commit -m x", ENVIRONMENT],
     ["path=/tmp git commit -m x", ENVIRONMENT], // zsh ties path to PATH
@@ -1221,6 +1216,11 @@ describe("guard-git hook: git commands that make commits or move a branch", () =
     ["git --config-env=core.x=Y reset --hard", CONFIG], // kills matching only `-c`
     ["git --config-env core.x=Y rebase main", CONFIG], // the same, with a separate value
     ["git -C x -c a=b cherry-pick y", CONFIG], // kills checking only the first option
+    // The exec path comes first on the hooks' PATH, so they would run its bun.
+    ["git --exec-path=/tmp/e commit -m x", CONFIG],
+    ["git --exec-path=/tmp/e branch; git commit -m x", CONFIG],
+    ["git --exec-path=/tmp/e stash list; git commit -m x", CONFIG],
+    ["git --exec-path=/tmp/e subtree x; git commit -m x", CONFIG],
     ["GIT_CONFIG_COUNT=1 git commit -m x", ENVIRONMENT],
     ["PATH=/tmp/fake:$PATH git commit -m x", ENVIRONMENT], // kills matching only GIT_*
     ["TZ=UTC GIT_DIR=x git merge y", ENVIRONMENT], // kills checking only the first assignment
