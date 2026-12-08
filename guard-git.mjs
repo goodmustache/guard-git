@@ -32,6 +32,11 @@ try {
   importError = error;
 }
 
+// An `@` expansion: `${@…}`, `${!…}` (names or keys), zsh's `${(@)…}` flag or `${name[@]…}`, which is zero or several words
+// even when quoted. A transformation such as `${x@Q}`, or a count `${#name[@]}`, is one word. `$@` is read on its own. `${!}`, the last
+// background job's PID, also matches: it errs toward blocking.
+const SPREADS = /^\$\{(@|!|\([^)]*@|[^}#]*\[@\])/;
+
 /**
  * Splits shell text into words (quotes and backslash escapes removed) and operators: `;` for anything that ends a
  * command (`;`, `&&`, `||`, `|`, `&`, a newline), `(` and `)` for a subshell or a command substitution (`$(`, a
@@ -39,14 +44,17 @@ try {
  * for a redirection (`>`, `>>`, `>&`, `>|`, `<`, `<&`, `<<<`, `&>`; `{ input: true }` when it only reads), whose target is the
  * next word. A word has `glob: true` when it holds an unquoted `*`, `?` or `[…]`, `expands: true` when it starts
  * with an unquoted zsh `=cmd`, `~name` or `~[…]`, and `splits: true` when it holds an unquoted parameter expansion or
- * substitution, which word splitting can make several words or none. An unquoted word of
+ * substitution, which word splitting can make several words or none. A word has `param: true` when it holds a `$` that
+ * can start an expansion: any `$` unquoted, in double quotes or in an unquoted heredoc's body, other than one before
+ * whitespace, a closing `"` or the end, and
+ * `spreads: true` when one is an `@` expansion (SPREADS, `$@`). An unquoted word of
  * digits or `{name}` that ends where `<` or `>` starts is the redirection's fd, not a word. A substitution is part of
  * its word and adds no text to it; a word made only of substitutions is `{ word: "", empty: true }`, which bash drops
  * when it expands to nothing. `#` starts a comment only at the start of a word. A heredoc's body is skipped; the body of
  * one whose delimiter is unquoted adds its tokens as `tokenize(body, true)` reads them: one word, with the
  * tokens of each substitution in it. In arithmetic (`$((…))`, or `((…))` where a word can start) only quotes,
  * substitutions and `(`, `)` are read; `<`, `>`, operators and `#` are characters. A quote, substitution or backtick
- * that is not closed, backticks nested in backticks, a heredoc that can't be read (see heredocWord, heredocBody, and one
+ * that is not closed, backticks nested in backticks, a backslash or a heredoc in backticks, a heredoc that can't be read (see heredocWord, heredocBody, and one
  * started in a substitution that closes before its body), a single `)` that ends arithmetic, and the unquoted forms that
  * change a word in ways the hook does not read (an ANSI-C `$'…'` or locale `$"…"` quote, a `${…}` holding a space,
  * quote, `$`, backtick, backslash, `{`, `(`, `)` or operator, zsh's `$=`, `$~`, `$^`, `${=…}`, `${~…}` and `${^…}`, a brace expansion `{a,b}` or `{a..b}`, a glob `*`, `?` or
@@ -80,14 +88,38 @@ export function tokenize(text, heredoc = false) {
   // Whether the current word has an unquoted parameter expansion or substitution, which word splitting can make several
   // words or none.
   let splits = false;
+  // Whether the current word has a `$` that can start an expansion (see expansion; a `$` in single quotes or after a
+  // backslash is a character), and whether one is an `@` expansion, which is zero or several words even when quoted.
+  let param = false;
+  let spreads = false;
+  // The depth of `[` left open in s after `depth` already open, or -1 once a `'` comes while one is open: in a
+  // subscript or zsh's `$[…]` a `'` is no quote, and bash and zsh expand what it holds before they fail.
+  const brackets = (s, depth) => {
+    for (const ch of s) {
+      if (depth > 0 && ch === "'") return -1;
+      if (ch === "[") depth++;
+      else if (ch === "]" && depth > 0 && --depth === 0) return 0;
+    }
+    return depth;
+  };
+  const expansion = (at) => {
+    const next = text[at + 1] ?? "";
+    // A `$` before a line continuation, zsh's `$=`, `$~`, `$^`, `${=…}`, `${~…}` and `${^…}`, quoted or not, and a zsh
+    // `$[…]` that holds a `'` (no quote there) or doesn't close, are not read.
+    if ((next === "\\" && text[at + 2] === "\n") || (next === "[" && brackets(text.slice(at + 2), 1) !== 0) || /[~=^]/.test(next) || (next === "{" && /[~=^]/.test(text[at + 2] ?? ""))) unparsable = true;
+    // Any other `$` can start an expansion, unless whitespace, a closing `"` or the end follows it.
+    if (next === "" || /\s/.test(next) || (quoted === '"' && next === '"')) return;
+    param = true;
+    if (text[at + 1] === "@" || SPREADS.test(text.slice(at, text.indexOf("}", at) + 1))) spreads = true;
+  };
   const end = () => {
-    const flags = { ...(glob && { glob }), ...(expands && { expands }), ...(splits && { splits }) };
+    const flags = { ...(glob && { glob }), ...(expands && { expands }), ...(splits && { splits }), ...(param && { param }), ...(spreads && { spreads }) };
     if (word !== "" || literal) tokens.push({ word, ...flags });
     else if (inWord) tokens.push({ word, empty: true });
     word = "";
     inWord = literal = false;
     plain = true;
-    brace = list = glob = bracket = expands = splits = false;
+    brace = list = glob = bracket = expands = splits = param = spreads = false;
   };
   const op = (value) => {
     end();
@@ -108,16 +140,22 @@ export function tokenize(text, heredoc = false) {
       stack.push({ close, quoted, subshell, arith, pending });
     } else {
       // A substitution sits in its word, which goes on after it.
-      stack.push({ close, quoted, subshell, arith, pending, word, literal, brace, list, glob, bracket, expands, splits });
+      stack.push({ close, quoted, subshell, arith, pending, word, literal, brace, list, glob, bracket, expands, splits, param, spreads });
       word = "";
       inWord = literal = false;
       plain = true;
-      brace = list = glob = bracket = expands = splits = false;
+      brace = list = glob = bracket = expands = splits = param = spreads = false;
     }
     quoted = false;
     tokens.push({ op: "(", ...(subshell && { subshell }), ...(arith && { arith }) });
   };
   const closes = (c) => stack.length > 0 && stack.at(-1).close === c;
+  // The shell removes a backslash before `$`, a backtick or a backslash, and before `"` in a backtick in double quotes,
+  // from a backtick's text before it reads it (`\$X` expands there), so such a backslash or a heredoc in a backtick, at
+  // any depth, is not read.
+  const inBackticks = () => stack.some((s) => s.close === "`");
+  const removedInBackticks = (next) =>
+    inBackticks() && (/[$`\\]/.test(next ?? "") || (next === '"' && stack.some((s) => s.close === "`" && s.quoted === '"')));
   const close = () => {
     end();
     const outer = stack.pop();
@@ -126,7 +164,7 @@ export function tokenize(text, heredoc = false) {
     quoted = outer.quoted;
     tokens.push({ op: ")" });
     if (!outer.subshell) {
-      ({ word, literal, brace, list, glob, bracket, expands, splits } = outer);
+      ({ word, literal, brace, list, glob, bracket, expands, splits, param, spreads } = outer);
       inWord = true;
       plain = false;
       if (outer.quoted === false) splits = true;
@@ -134,6 +172,7 @@ export function tokenize(text, heredoc = false) {
   };
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
+    if (c === "\\" && removedInBackticks(text[i + 1])) unparsable = true;
     if (quoted) {
       if (c === '"' && quoted === '"') quoted = false;
       else if (c === "\\" && i + 1 < text.length && '"\\$`\n'.includes(text[i + 1])) {
@@ -143,7 +182,10 @@ export function tokenize(text, heredoc = false) {
         i += arith ? 2 : 1;
         open(")", false, arith);
       } else if (c === "`") open("`");
-      else word += c;
+      else {
+        if (c === "$") expansion(i);
+        word += c;
+      }
       continue;
     }
     if (stack.length > 0 && stack.at(-1).arith && !"\\'\"$`".includes(c)) {
@@ -175,6 +217,9 @@ export function tokenize(text, heredoc = false) {
       if (close === -1) unparsable = true;
       const stop = close === -1 ? text.length : close;
       word += text.slice(i + 1, stop);
+      if (inBackticks() && /\\[$`\\"]/.test(text.slice(i + 1, stop))) unparsable = true;
+      // In arithmetic or an array subscript a `'` is no quote: bash and zsh expand what it holds before they fail.
+      if (stack.at(-1)?.arith || (/^[A-Za-z_]\w*\[/.test(word) && brackets(word, 0) !== 0)) unparsable = true;
       inWord = literal = true;
       plain = false;
       i = stop;
@@ -187,6 +232,8 @@ export function tokenize(text, heredoc = false) {
     } else if (c === " " || c === "\t") end();
     else if (c === "\n") {
       op(";");
+      // A heredoc started before a substitution takes its body from after the substitution closes.
+      if (heredocs.length > 0 && stack.some((s) => !s.subshell && s.pending > 0)) unparsable = true;
       for (const here of heredocs.splice(0)) {
         const body = heredocBody(text, i, here);
         if (body === undefined) {
@@ -207,6 +254,7 @@ export function tokenize(text, heredoc = false) {
       open(")");
     } else if (c === "<" && text[i + 1] === "<" && text[i + 2] !== "<") {
       fd();
+      if (inBackticks()) unparsable = true;
       const here = heredocWord(text, i + 2);
       if (here.unparsable) unparsable = true;
       else heredocs.push(here);
@@ -244,10 +292,12 @@ export function tokenize(text, heredoc = false) {
       // zsh's `${~…}`, `${=…}` and `${^…}` turn on globbing, word splitting or brace-style expansion of the value.
       else if (/[~=^]/.test(text[i + 2])) unparsable = true;
       const stop = close === -1 ? text.length - 1 : close;
+      expansion(i);
       word += text.slice(i, stop + 1);
       inWord = splits = true;
       i = stop;
     } else {
+      if (c === "$") expansion(i);
       if (c === "$" && (text[i + 1] === "'" || text[i + 1] === '"')) unparsable = true;
       // zsh's `$~name`, `$=name` and `$^name`.
       else if (c === "$" && /[~=^]/.test(text[i + 1] ?? "")) unparsable = true;
@@ -406,7 +456,7 @@ const HARMLESS_GIT = new Set(["status", "log", "diff", "show", "add", "stage", "
 function readsOnly(name, args, assigned) {
   if (!READS.has(name) || assigned) return false;
   // Any word, even after `--`: an option can take `--` as its value (`rg -e -- --pre cmd`).
-  return name !== "rg" || !args.some((t) => t.word === "--pre" || t.word.startsWith("--pre=") || t.dynamic || /\$[\w@*#?!${-]/.test(t.word));
+  return name !== "rg" || !args.some((t) => t.word === "--pre" || t.word.startsWith("--pre=") || t.dynamic || t.param);
 }
 // A path segment that is, or is in, a protected path (GUARD-006's guard-git/ and scripts, and .git/) of the host or one of its worktrees.
 const PROTECTED_SEGMENT = /(^|\/)(guard-git|githooks|\.git)(\/|$)/i;
@@ -862,7 +912,7 @@ function inProtectedPath(state) {
  */
 function directoryOf(token, from) {
   const word = token.word;
-  if (token.dynamic || token.glob || token.expands || word.includes("$") || /^[-+]/.test(word)) return undefined;
+  if (token.dynamic || token.glob || token.expands || token.param || /^[-+]/.test(word)) return undefined;
   if (word === "~" || word.startsWith("~/")) return process.env.HOME === undefined ? undefined : posix.resolve(process.env.HOME, `.${word.slice(1)}`);
   if (word.startsWith("~")) return undefined;
   return posix.resolve(from, word);
@@ -875,7 +925,7 @@ function directoryOf(token, from) {
  * the one where every cd succeeds. Returns WHERE for a cd after a command that makes commits or moves a branch.
  */
 function changeDirectory(tokens, name, state) {
-  const auto = tokens.length === 1 && !tokens[0].dynamic && !tokens[0].word.includes("$") && isDirectory(posix.resolve(state.primary, tokens[0].word));
+  const auto = tokens.length === 1 && !tokens[0].dynamic && !tokens[0].param && isDirectory(posix.resolve(state.primary, tokens[0].word));
   if (!["cd", "chdir", "pushd", "popd"].includes(name) && !auto) return undefined;
   if (state.moved) return WHERE;
   state.cd = true;
@@ -929,9 +979,6 @@ function whereProblem(tokens, at, state) {
   return undefined;
 }
 
-// An `@` expansion (`$@`, `${@…}`, `${name[@]…}`), which is zero or several words even when quoted.
-const SPREADS = /\$(@|\{[^}]*@)/;
-
 /**
  * True if a word of the git command `tokens` up to its subcommand, at `at` after `git`, can shift the words after it: a
  * variable, a substitution or a glob in git's options or subcommand, or in an option's value (the word after a SEPARATE
@@ -941,12 +988,12 @@ const SPREADS = /\$(@|\{[^}]*@)/;
 function shifts(tokens, at) {
   for (let k = 1; k <= at + 1 && k < tokens.length; k++) {
     const t = tokens[k];
-    if (t.splits || t.glob || SPREADS.test(t.word)) return true;
+    if (t.splits || t.glob || t.spreads) return true;
     // `--git-dir="$G"`: the value attached after `=` stays in the option's word.
-    if ((t.dynamic || t.word.includes("$")) && !(k <= at && /^-[^$]*=/.test(t.word))) return true;
+    if ((t.dynamic || t.param) && !(k <= at && /^-[^$]*=/.test(t.word))) return true;
     if (k <= at && SEPARATE.has(t.word) && k + 1 < tokens.length) {
       k++;
-      if (tokens[k].splits || tokens[k].glob || SPREADS.test(tokens[k].word)) return true;
+      if (tokens[k].splits || tokens[k].glob || tokens[k].spreads) return true;
     }
   }
   return false;
@@ -976,7 +1023,7 @@ function checkGit(tokens, name, setsEnvironment, state) {
   const configures = options.some((o) => o.startsWith("-c") || o.startsWith("--config-env") || o.startsWith("--exec-path="));
   // A word up to the subcommand that the hook can't read. A substitution is cut from its word, so a word that holds one
   // counts wherever it is.
-  const unreadable = tokens.slice(1, invocation.at + 2).some((t) => t.dynamic || t.glob || t.word.includes("$"));
+  const unreadable = tokens.slice(1, invocation.at + 2).some((t) => t.dynamic || t.glob || t.param);
   const runsUnchecked = setsEnvironment || configures || unreadable || options.some((o) => OTHER_REPOSITORY.has(o.split("=", 1)[0]));
   if (runsUnchecked && !MOVES.has(subcommand)) state.changed = true;
   if (subcommand === "add" || subcommand === "stage") return checkAdd(args);
@@ -1048,7 +1095,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     if (t.word !== undefined) {
       if (HOOKS_PATH.test(t.word)) return MENTIONS_HOOKS_PATH;
       // Arithmetic and `${…}` can set variables for the rest of the shell.
-      if ((outer.some((o) => o.arith) && ARITH_ASSIGNS.test(t.word)) || EXPANSION_ASSIGNS.test(t.word)) state.changed = true;
+      if ((outer.some((o) => o.arith) && ARITH_ASSIGNS.test(t.word)) || ((t.param || outer.some((o) => o.arith)) && EXPANSION_ASSIGNS.test(t.word))) state.changed = true;
       if (target !== undefined) current.targets.push({ ...t, input: target.input === true });
       else if (!t.empty) current.tokens.push(t);
       else (current.dropped ??= []).push(current.tokens.length);

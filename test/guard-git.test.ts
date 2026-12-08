@@ -254,6 +254,42 @@ describe("guard-git hook: git commit", () => {
     ["git commit -m x &>/dev/null --no-verify", NO_VERIFY], // `&>` ends the command
     ["git commit -m 'x --no-verify", UNPARSABLE], // an unterminated quote
     ['git commit -m "$(echo x', UNPARSABLE], // an unterminated substitution
+    ["X=--exec-path=/tmp/e; git \"$=X\" commit -m x", UNPARSABLE], // zsh splits $=X even in double quotes
+    ['git "$~X" log; git commit -m x', UNPARSABLE],
+    ['git "$^X" commit -m x', UNPARSABLE],
+    ['git "${=X}" commit -m x', UNPARSABLE],
+    ['git "${~X}" commit -m x', UNPARSABLE],
+    ['git "${^X}" commit -m x', UNPARSABLE],
+    ["git \"$\\\nX\" commit -m x", UNPARSABLE], // a line continuation after $ still expands
+    ["git $\\\nX commit -m x", UNPARSABLE],
+    ["rg \"$\\\nX\" f; git commit -m x", UNPARSABLE],
+    // The shell removes backslashes from a backtick's text before it reads it, so a backslash or a heredoc there isn't read.
+    ["echo `git \\$X commit -m x`", UNPARSABLE],
+    ['echo "`git \\${X} commit -m x`"', UNPARSABLE],
+    ["echo `cat <<E\n$(git \\$X commit)\nE\n`", UNPARSABLE],
+    ['echo `echo "\\$(git commit -n)"`', UNPARSABLE],
+    ['echo `echo "\\`git commit -n\\`"`', UNPARSABLE],
+    ["echo `git \\\\\ncommit -n`", UNPARSABLE],
+    ["echo \"`git -c \\\"a.b='\\\" commit -n -m \\\"'\\\"`\"", UNPARSABLE],
+    ["echo `echo '\\$(git commit -n)'`", UNPARSABLE],
+    ["echo `git -C \\$D log`; git commit -m x", UNPARSABLE],
+    ["echo `rg \\$X f`; git commit -m x", UNPARSABLE],
+    // A `'` in arithmetic or a subscript is no quote: bash 5.3 and zsh expand what it holds, then fail without stopping.
+    ["(( '${GIT_DIR==/tmp/x}' )); git commit -m x", UNPARSABLE],
+    ["set -a; (( '${GIT_CONFIG_GLOBAL==y}' )); git commit -m x", UNPARSABLE],
+    ["set -a; for (( '${GIT_CONFIG_GLOBAL==y}'; 0; )); do :; done; git commit -m x", UNPARSABLE],
+    ["echo $(( '$(git commit -n -m x)' ))", UNPARSABLE],
+    ["(( '$(git commit -n -m x)' ))", UNPARSABLE],
+    ["echo $[ '$(git commit -n -m x)' ]", UNPARSABLE], // zsh's $[…] is arithmetic
+    ["a['$(git commit -n -m x)']=1", UNPARSABLE],
+    ["echo $[a[0]+'$(git commit -n -m x)']", UNPARSABLE], // the `]` closes a subscript, not the $[
+    ["a=(1); echo $[a[0]+'$(git commit -n -m x)']; git status", UNPARSABLE],
+    ["a[b[0]+'$(git commit -n -m x)']=1", UNPARSABLE],
+    ["x=1; a[b[0]+'$(git commit -n -m x)']=1", UNPARSABLE],
+    // A heredoc's body starts after the substitution that follows its `<<` closes.
+    ["cat <<E; echo `true\ngit commit -n -m x\nE\n`\nE", UNPARSABLE],
+    ["cat <<E; echo $(true\ngit commit -n -m x\nE\n)\nE", UNPARSABLE],
+    ['cat <<E; echo "`true\ngit commit -n -m x\nE\n`"\nE', UNPARSABLE],
     ['git commit -m "x', UNPARSABLE], // an unterminated double quote
     ["git commit -m `echo \\`echo x\\``", UNPARSABLE], // nested backticks
     ["g\\it commit -m 'x", UNPARSABLE], // a git that is spelled with an escape
@@ -914,6 +950,9 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     ["git --git-dir=/tmp/r x; git commit -m x", SAME_INPUT],
     ["git --work-tree=/tmp x; git commit -m x", SAME_INPUT],
     ["git --bare x; git commit -m x", SAME_INPUT],
+    ["rg --pre=cat f; git commit -m x", SAME_INPUT],
+    ["cat <<E\n${X=1}\nE\ngit commit -m x", SAME_INPUT], // an unquoted heredoc's body expands
+    ['echo "${x=y}"; git commit -m x', SAME_INPUT], // sets x
   ])("blocks %j", (command, message) => {
     expect(spawnHook(command, { project })).toMatchObject(blocked(message));
   });
@@ -973,6 +1012,17 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     "git -C . status; git commit -m x", // words the hook reads
     'git log -n "$N"; git commit -m x', // a variable after the subcommand
     "GIT_AUTHOR_NAME=x git log; git commit -m x",
+    // A backslash in backticks that the shell keeps as it is.
+    'X=`git branch --show-current | tr -d "\\n"`; echo $X',
+    'echo `printf "%s\\n" a`; git status',
+    // A $ in single quotes or after a backslash is a character.
+    "git -C 'a$b' status; git commit -m x",
+    "git -C a\\$b status; git commit -m x",
+    'git -C "a\\$b" status; git commit -m x',
+    "rg '$HOME' f; git commit -m x",
+    "rg '--pre$' f",
+    "echo '${x=y}'; git commit -m x",
+    "cat <<'E'\n${X=1}\nE\ngit commit -m x", // a quoted heredoc's body does not
   ])("allows %j", (command) => {
     expect(spawnHook(command, { project })).toMatchObject(allowed);
   });
@@ -1136,6 +1186,7 @@ describe("[GUARD-005] guard-git hook: variables set, unset or cleared on or befo
     "echo $((1 == 1)) $((2 >= 1)) $((1 <= 2)) $((1 != 2)); git commit -m x",
     "[ 1 -eq 1 -a x = x ]; test 1 -eq 1 -o x =~ y; git commit -m x",
     "echo $[1+2]; git commit -m x",
+    "echo $[a[0]+1]; git commit -m x",
     "printf '%s' x; git commit -m x",
     "print -r x; git commit -m x",
     'git commit -m "${x}=y"',
@@ -1551,6 +1602,9 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     'git -C "$@" . commit --no-verify -m x',
     'git --git-dir="${a[@]}" log reset --hard',
     'git -c "${a[@]}" . commit --no-verify -m x',
+    'git -C "${!a[@]}" . commit -m x',
+    'git "$é" commit -m x', // zsh reads a non-ASCII name
+    'git -C "${a[@]@Q}" . commit -m x',
     'git -c core.pager=x log; git -C "$D" commit -m x', // WHERE comes before SAME_INPUT
     "cp -R . ../copy && git -C ../copy commit -m x", // a directory that doesn't exist yet can be another repository
   ])("blocks %j: the hook can't tell the directory", (command) => {
@@ -1570,7 +1624,7 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     expect(run(command, main)).toMatchObject(blocked(message));
   });
 
-  it.each(['git -C "$D" show reset', 'git -C "$D" log --format=%H commit', 'git -C "$R" grep merge', 'git --git-dir="$G" log reset'])(
+  it.each(['git -C "$D" show reset', 'git -C "$D" log --format=%H commit', 'git -C "$R" grep merge', 'git --git-dir="$G" log reset', 'git -C "${x@Q}" show reset'])(
     "allows %j: a quoted value is one word, so the subcommand doesn't make commits",
     (command) => {
       const { main } = setup(null);
