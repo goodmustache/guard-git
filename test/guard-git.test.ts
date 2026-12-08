@@ -64,7 +64,7 @@ const COMMIT_TREE = `\`git commit-tree\` is not allowed: it skips ${SKIPS}.`;
 const HOOKS = "the git hooks in guard-git/githooks/ that refuse PDFs and raw/ output";
 const HOOKS_PATH = `a command that mentions core.hooksPath is not allowed: ${HOOKS} depend on it.`;
 const SETUP = `so ${HOOKS} would not run. Run scripts/setup-claude.sh first.`;
-const CONFIG = `\`git -c\` and \`--config-env\` are not allowed on a git command that makes commits or moves a branch: they can turn off ${HOOKS}.`;
+const CONFIG = `\`git -c\`, \`--config-env\` and \`--exec-path=\` are not allowed on a git command that makes commits or moves a branch: they can turn off ${HOOKS}.`;
 const KEEPS =
   "GIT_AUTHOR_NAME, GIT_AUTHOR_EMAIL, GIT_AUTHOR_DATE, GIT_COMMITTER_NAME, GIT_COMMITTER_EMAIL, GIT_COMMITTER_DATE, GIT_EDITOR, GIT_SEQUENCE_EDITOR, EDITOR, VISUAL, LANG, LC_* and TZ";
 const ENVIRONMENT = `setting, unsetting or clearing a variable other than ${KEEPS} is not allowed on a git command that makes commits or moves a branch: git and the hooks' sh and bun read others that can turn off ${HOOKS}.`;
@@ -879,6 +879,26 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     ["env GIT_CONFIG_GLOBAL=f git x; git commit -m x", SAME_INPUT],
     ["printf '[alias]\\nz = add --chmod=-x -A\\n' > inc; git -c include.path=inc z; git commit -m x", SAME_INPUT],
     ["git -c includeIf.onbranch:main.path=inc z; git commit -m x", SAME_INPUT],
+    // Config or a program the hook doesn't check: any -c key, another exec path, repository or work tree, a word it can't read, or a variable.
+    ["git -c core.pager=cat log; git commit -m x", SAME_INPUT],
+    ["git -c core.pager='sh -c \"rm -rf gu*\"' log; git commit -m x", SAME_INPUT],
+    ["git -c core.fsmonitor=x status; git commit -m x", SAME_INPUT],
+    ["git $X x; git commit -m x", SAME_INPUT],
+    ["git -$(echo c) alias.x=y x; git commit -m x", SAME_INPUT],
+    ['git -C "$D" status; git commit -m x', SAME_INPUT],
+    ["git -C s* status; git commit -m x", SAME_INPUT], // a glob that can match no protected name
+    ["HOME=/tmp/h git x; git commit -m x", SAME_INPUT],
+    ["XDG_CONFIG_HOME=/tmp/h git x; git commit -m x", SAME_INPUT],
+    ["env HOME=/tmp/h git x; git commit -m x", SAME_INPUT],
+    ["env -u HOME git x; git commit -m x", SAME_INPUT],
+    ["GIT_PAGER=x git log; git commit -m x", SAME_INPUT],
+    ["GIT_EXEC_PATH=/tmp/e git x; git commit -m x", SAME_INPUT],
+    ["PATH=/tmp/p:$PATH git x; git commit -m x", SAME_INPUT],
+    ["GIT_DIR=x git-log; git commit -m x", SAME_INPUT],
+    ["git --exec-path=/tmp/e x; git commit -m x", SAME_INPUT],
+    ["git --git-dir=/tmp/r x; git commit -m x", SAME_INPUT],
+    ["git --work-tree=/tmp x; git commit -m x", SAME_INPUT],
+    ["git --bare x; git commit -m x", SAME_INPUT],
   ])("blocks %j", (command, message) => {
     expect(spawnHook(command, { project })).toMatchObject(blocked(message));
   });
@@ -930,7 +950,10 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     "rg --pre-glob '*.gz' zzz guard-git; git commit -m x",
     "less guard-git/README.md; git commit -m x",
     "git add --chmod=+x x", // no commit after it
-    "git -c core.pager=cat log; git commit -m x", // -c with a key other than alias.*
+    "git -c core.pager=cat log", // config on a command alone
+    "HOME=/tmp/h git x",
+    "git -C . status; git commit -m x", // words the hook reads
+    'git log -n "$N"; git commit -m x', // a variable after the subcommand
     "GIT_AUTHOR_NAME=x git log; git commit -m x",
   ])("allows %j", (command) => {
     expect(spawnHook(command, { project })).toMatchObject(allowed);
@@ -958,6 +981,11 @@ describe("[GUARD-005] guard-git hook: variables set, unset or cleared on or befo
     ["GIT_CONFIG_GLOBAL=/tmp/x git commit -m x", ENVIRONMENT],
     ["GIT_EXEC_PATH=/tmp git am x", ENVIRONMENT],
     ["LD_PRELOAD=/tmp/x.so git commit -m x", ENVIRONMENT],
+    // The exec path comes first on the hooks' PATH, so they would run its bun.
+    ["git --exec-path=/tmp/e commit -m x", CONFIG],
+    ["git --exec-path=/tmp/e branch; git commit -m x", CONFIG],
+    ["git --exec-path=/tmp/e stash list; git commit -m x", CONFIG],
+    ["git --exec-path=/tmp/e subtree x; git commit -m x", CONFIG],
     ["DYLD_INSERT_LIBRARIES=/tmp/x.dylib git commit -m x", ENVIRONMENT],
     ["FOO=1 git commit -m x", ENVIRONMENT],
     ["path=/tmp git commit -m x", ENVIRONMENT], // zsh ties path to PATH
@@ -1493,12 +1521,44 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     'git -C "$(echo sub)" commit -m x',
     "git -C s* commit -m x",
     "git $(echo -C sub) commit -m x", // a substitution that is a whole word marks the word after it
+    // A parameter expansion or a glob before the subcommand can be an option, a directory or nothing.
+    "git $X commit -m x",
+    'git "$X" commit -m x',
+    "X=--exec-path=/tmp/e; git $X commit -m x",
+    "git $X show reset", // X=-C makes reset the subcommand
+    "git -C $D show reset", // an unquoted value can be nothing, so `-C show reset`
+    "git --namespace a* commit -m x",
+    // A quoted `@` expansion can be several words or none, so `-C . commit` or `--git-dir=.git reset log`.
+    'git -C "${a[@]}" . commit --no-verify -m x',
+    'git -C "$@" . commit --no-verify -m x',
+    'git --git-dir="${a[@]}" log reset --hard',
+    'git -c "${a[@]}" . commit --no-verify -m x',
+    'git -c core.pager=x log; git -C "$D" commit -m x', // WHERE comes before SAME_INPUT
     "cp -R . ../copy && git -C ../copy commit -m x", // a directory that doesn't exist yet can be another repository
   ])("blocks %j: the hook can't tell the directory", (command) => {
     // Kills checking the repository the command starts in, which here runs the hooks.
     const { main } = setup(null);
     expect(run(command, main)).toMatchObject(blocked(WHERE));
   });
+
+  it.each<[string, string]>([
+    ['git -C "$D" commit --no-verify -m x', NO_VERIFY],
+    ["git -C sub* commit --no-verify -m x", NO_VERIFY],
+    ['git -c a=b -C "$D" commit -m x', CONFIG],
+    ['HOME=/x git -C "$D" commit -m x', ENVIRONMENT],
+    ['git --git-dir="$G" commit -m x', GIT_DIR],
+  ])("blocks %j with the command's own message, not WHERE", (command, message) => {
+    const { main } = setup(null);
+    expect(run(command, main)).toMatchObject(blocked(message));
+  });
+
+  it.each(['git -C "$D" show reset', 'git -C "$D" log --format=%H commit', 'git -C "$R" grep merge', 'git --git-dir="$G" log reset'])(
+    "allows %j: a quoted value is one word, so the subcommand doesn't make commits",
+    (command) => {
+      const { main } = setup(null);
+      expect(run(command, main)).toMatchObject(allowed);
+    },
+  );
 
   it.each(['cd "$d" && git commit -m x', 'git -C "$d" commit -m x', "cd - && git commit -m x", "cd +1 && git commit -m x", "cd s* && git commit -m x", "git -C s* commit -m x", "cd ~nobody && git commit -m x", "cd ~- && git commit -m x"])("blocks %j when a directory has that name", (command) => {
     // Kills reading a variable, `cd -`, a stack entry, a glob or a user's home as the directory its word spells.
@@ -1580,7 +1640,7 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     },
   );
 
-  it.each(["git --git-dir=.git commit -m x", "git --git-dir .git branch -f y HEAD", "git --work-tree=. commit -m x", "git --work-tree . merge y", "git --bare update-ref refs/heads/y HEAD"])(
+  it.each(["git --git-dir=.git commit -m x", "git --git-dir=x commit -m x", "git --git-dir .git branch -f y HEAD", "git --work-tree=. commit -m x", "git --work-tree . merge y", "git --bare update-ref refs/heads/y HEAD"])(
     "blocks %j",
     (command) => {
       // Kills checking the directory git starts in when an option points it at another repository or work tree.
