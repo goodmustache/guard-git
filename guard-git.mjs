@@ -32,10 +32,11 @@ try {
   importError = error;
 }
 
-// An `@` expansion: `${@…}`, `${!…}` (names or keys), zsh's `${(@)…}` flag or `${name[@]…}`, which is zero or several words
-// even when quoted. A transformation such as `${x@Q}`, or a count `${#name[@]}`, is one word. `$@` is read on its own. `${!}`, the last
-// background job's PID, also matches: it errs toward blocking.
-const SPREADS = /^\$\{(@|!|\([^)]*@|[^}#]*\[@\])/;
+// An expansion that is zero or several words even when quoted: `$@`, zsh's `$name[@]`, `${@…}`, `${!…}` (names or keys),
+// `${name[@]…}`, or zsh's flags `(@)`, `(A)`, `(s…)`, `(f)`, `(z)` and `(=)`. A transformation such as `${x@Q}`, or a
+// count `${#name[@]}`, is one word. `${!}`, the last background job's PID, and a flag group whose text holds one of
+// those letters (`(j:s:)`) also match: they err toward blocking.
+const SPREADS = /^\$(@|\w+\[@\]|\{(@|!|\([^)]*[@Asfz=]|[^}#]*\[@\]))/;
 
 /**
  * Splits shell text into words (quotes and backslash escapes removed) and operators: `;` for anything that ends a
@@ -110,7 +111,7 @@ export function tokenize(text, heredoc = false) {
     // Any other `$` can start an expansion, unless whitespace, a closing `"` or the end follows it.
     if (next === "" || /\s/.test(next) || (quoted === '"' && next === '"')) return;
     param = true;
-    if (text[at + 1] === "@" || SPREADS.test(text.slice(at, text.indexOf("}", at) + 1))) spreads = true;
+    if (SPREADS.test(text.slice(at))) spreads = true;
   };
   const end = () => {
     const flags = { ...(glob && { glob }), ...(expands && { expands }), ...(splits && { splits }), ...(param && { param }), ...(spreads && { spreads }) };
@@ -626,6 +627,7 @@ const GUARDED = ["guard-git", "scripts/repo-guard.mjs", "scripts/cli.mjs"];
 const SHORT_VALUES = "mFcCtSu";
 const NO_HOOKS = `HEAD does not have guard-git/githooks/pre-commit and guard-git/githooks/reference-transaction as executable files, so ${HOOKS} would not run.`;
 const WHERE = `a git command that makes commits or moves a branch is not allowed where the hook can't tell which directory it runs in (after \`cd -\`, \`pushd\` or \`popd\`, a \`cd\` or \`git -C\` to a directory that doesn't exist yet or comes from a variable, a substitution or CDPATH, or a \`cd\` after it or in an input with a loop or a function): ${HOOKS} are checked in that directory's repository. Run the \`cd\` on its own first.`;
+const SHIFTS = `a git command is not allowed when a word up to its subcommand comes from a variable, a substitution or a glob that can be several words or none, or is the subcommand itself: the hook can't tell which subcommand and options run, or where. Write git's options and subcommand out, and quote a variable that is an option's value (\`git -C "$D" status\`).`;
 const NEW_REPO = `a git command that makes commits or moves a branch is not allowed after \`git init\`, \`git clone\`, \`git submodule\` or \`git worktree\` in the same input: ${HOOKS} are checked in the repositories that exist before the input runs. Run that command on its own first.`;
 const GIT_DIR = `\`git --git-dir\`, \`--work-tree\` and \`--bare\` are not allowed on a git command that makes commits or moves a branch: they can run it where ${HOOKS} don't run.`;
 // git's global options that point it at another repository or work tree.
@@ -979,7 +981,7 @@ function whereProblem(tokens, at, state) {
 }
 
 /**
- * True if a word of the git command `tokens` up to its subcommand, at `at` after `git`, can shift the words after it: a
+ * True if a word of the git command `tokens` up to its subcommand, at `at` after `git`, can shift git's words (SHIFTS): a
  * variable, a substitution or a glob in git's options or subcommand, or in an option's value (the word after a SEPARATE
  * option, or after the `=` of an option) one that is unquoted, a glob or holds an `@` expansion. Any other quoted value is
  * one word.
@@ -1032,10 +1034,9 @@ function checkGit(tokens, name, setsEnvironment, state) {
   if (subcommand === "commit-tree") return `\`git commit-tree\` is not allowed: it skips ${SKIPS}.`;
   if (subcommand === "config" && writesConfig(args)) state.changed = true;
   if (MAKES_REPOSITORY.has(subcommand) && !(subcommand === "worktree" && args[0] === "list")) state.repository = true;
-  // A word before the subcommand that can shift a later word into it: a variable, a substitution or a glob in git's
-  // options or subcommand can be an option, a directory or nothing, and an option's value that word splitting or a glob
-  // can make several words or none takes a different word as the value.
-  if (!MOVES.has(subcommand)) return shifts(tokens, invocation.at) && words.some((w) => MOVES.has(w)) ? WHERE : undefined;
+  // A word up to the subcommand that can shift git's words (shifts) can hold the real subcommand and its options, so the
+  // hook can't tell what runs or where.
+  if (!MOVES.has(subcommand)) return shifts(tokens, invocation.at) ? SHIFTS : undefined;
   // A command that makes commits or moves a branch gets its own message first.
   if (subcommand === "commit") {
     const end = args.indexOf("--");
