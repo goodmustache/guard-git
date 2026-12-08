@@ -835,6 +835,46 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     ["PATH=/tmp/fake:$PATH; git commit -m x", SAME_INPUT],
     ["export GIT_DIR=x; git commit -m x", SAME_INPUT],
     ['git commit -m "$(rm -rf guard-git/githooks)"', SAME_INPUT], // the substitution runs first
+    ["rg --pre rm zzz guard-git/githooks; git commit -am x", SAME_INPUT], // rg runs its --pre command on each file
+    ["rg --pre=rm zzz guard-git/githooks; git commit -am x", SAME_INPUT],
+    ["rg -l --pre rm zzz guard-git; git commit -am x", SAME_INPUT], // --pre after another option
+    ["LESSOPEN='|rm %s' less guard-git/githooks/pre-commit; git commit -am x", SAME_INPUT], // an assignment before a command that only reads
+    ["RIPGREP_CONFIG_PATH=x rg zzz guard-git; git commit -am x", SAME_INPUT],
+    ["env -u X ls guard-git; git commit -am x", SAME_INPUT], // env clears or unsets a variable before a command that only reads
+    ["env -i ls guard-git; git commit -am x", SAME_INPUT],
+    ["exec -c ls guard-git; git commit -am x", SAME_INPUT],
+    ["TZ=UTC ls guard-git; git commit -am x", SAME_INPUT], // a variable a commit may set counts too
+    ["git add --chmod=-x -A; git commit -m x", SAME_INPUT], // stages the hooks not executable without naming them
+    ["git stage --chmod=-x -A; git commit -m x", SAME_INPUT],
+    ["git add --chm=-x -A; git commit -m x", SAME_INPUT], // a prefix git accepts
+    ["git add --c=-x -A; git commit -m x", SAME_INPUT], // the shortest prefix git accepts
+    ["git -C . add --chmod -x y; git commit -m x", SAME_INPUT], // a separate value, after a global option
+    ["ls guard-git/githooks/* | git update-index --chmod=-x --stdin; git commit -m x", SAME_INPUT],
+    ["rg -e -- --pre rm zzz guard-git/githooks; git commit -am x", SAME_INPUT], // `--` as an option's value, then --pre
+    ["rg --regexp -- --pre rm zzz guard-git/githooks; git commit -am x", SAME_INPUT],
+    ["rg -g -- --pre rm zzz guard-git/githooks; git commit -am x", SAME_INPUT],
+    // --cacheinfo's three-word form takes `--` as its path, and update-index reads options after it.
+    ["git update-index --add --cacheinfo 100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,-- ; ls guard-git/githooks/* | git update-index --cacheinfo 100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 -- --chmod=-x --stdin; git commit -m x", SAME_INPUT],
+    ["git update-index --add --cacheinfo 100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,-- ; git update-index --cacheinfo 100644 e69de29bb2d1d6434b8b29ae775ad8c2e48c5391 -- --chmod=-x --again; git commit -m x", SAME_INPUT],
+    // An alias runs any subcommand.
+    ["git -c alias.x='add --chmod=-x -A' x; git commit -m x", SAME_INPUT],
+    ["git --config-env=alias.x=V x; git commit -m x", SAME_INPUT],
+    ["git --config-env alias.x=V x; git commit -m x", SAME_INPUT], // a separate value
+    ["git -c Alias.X='config core.x y' x; git commit -m x", SAME_INPUT], // git reads a config key's section in any case
+    // A key the hook can't read can be an alias.
+    ['git -c "$(printf alias.x)=add --chmod=-x -A" x; git commit -m x', SAME_INPUT],
+    ['git --config-env="$(printf alias.x)=V" x; git commit -m x', SAME_INPUT],
+    ["git -c ${X:-alias.x}='add --chmod=-x -A' x; git commit -m x", SAME_INPUT],
+    ["git -c a* x; git commit -m x", SAME_INPUT], // a glob
+    // Config from variables, and from a file an include reads.
+    ["GIT_CONFIG_PARAMETERS=\"'alias.x=add --chmod=-x -A'\" git x; git commit -m x", SAME_INPUT],
+    ["GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.x GIT_CONFIG_VALUE_0='add --chmod=-x -A' git x; git commit -m x", SAME_INPUT],
+    ["env GIT_CONFIG_PARAMETERS=\"'alias.x=add --chmod=-x -A'\" git x; git commit -m x", SAME_INPUT],
+    ["GIT_CONFIG_GLOBAL=f git x; git commit -m x", SAME_INPUT], // a config file of its own
+    ["GIT_CONFIG_SYSTEM=f git x; git commit -m x", SAME_INPUT],
+    ["env GIT_CONFIG_GLOBAL=f git x; git commit -m x", SAME_INPUT],
+    ["printf '[alias]\\nz = add --chmod=-x -A\\n' > inc; git -c include.path=inc z; git commit -m x", SAME_INPUT],
+    ["git -c includeIf.onbranch:main.path=inc z; git commit -m x", SAME_INPUT],
   ])("blocks %j", (command, message) => {
     expect(spawnHook(command, { project })).toMatchObject(blocked(message));
   });
@@ -881,6 +921,13 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     "git-lfs pull",
     "echo a=b ~/x",
     "git commit -m \"$(cat <<EOF\nDon't break\nEOF\n)\"",
+    "rg zzz guard-git; git commit -m x",
+    "rg --no-pre zzz guard-git; git commit -m x", // not --pre
+    "rg --pre-glob '*.gz' zzz guard-git; git commit -m x",
+    "less guard-git/README.md; git commit -m x",
+    "git add --chmod=+x x", // no commit after it
+    "git -c core.pager=cat log; git commit -m x", // -c with a key other than alias.*
+    "GIT_AUTHOR_NAME=x git log; git commit -m x",
   ])("allows %j", (command) => {
     expect(spawnHook(command, { project })).toMatchObject(allowed);
   });
@@ -1684,6 +1731,20 @@ describe("[GUARD-005] [GUARD-007] guard-git hook: commands run from inside a pro
   it.each(projects.map(([where, project]) => [where, project] as const))("allows plain commits, and reads before one, from %s", (_where, project) => {
     for (const command of ["git commit -m x", "ls; git commit -m x", "pwd && git status && cat ../README.md; git commit -m x", "git add a.txt; git commit -m x"]) {
       expect(spawnHook(command, { project })).toMatchObject(allowed);
+    }
+  });
+
+  it.each(projects.map(([where, project]) => [where, project] as const))("blocks rg --pre before a commit from %s", (_where, project) => {
+    // Kills exempting rg as a command that only reads when --pre makes it run one.
+    for (const command of ["rg --pre rm zzz .; git commit -am x", "rg --pre=rm zzz .; git commit -am x", "rg -e -- --pre rm .; git commit -am x"]) {
+      expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
+    }
+  });
+
+  it.each(projects.map(([where, project]) => [where, project] as const))("blocks a command that only reads after an assignment, before a commit from %s", (_where, project) => {
+    // Kills exempting a command that only reads when something is set before it.
+    for (const command of ["TZ=UTC ls; git commit -am x", "LESSOPEN='|rm %s' less x; git commit -am x"]) {
+      expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
     }
   });
 
