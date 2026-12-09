@@ -983,6 +983,19 @@ function skipsHooks(arg) {
   return false;
 }
 
+// The options of `git commit` that read the next word as their value when it isn't attached.
+const SEPARATE_VALUES = new Set(["--message", "--file", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--author", "--date", "--cleanup", "--template", "--trailer"]);
+
+/** True if the `git commit` words `args` hold an option that skips the hooks, not counting a word that is the value of an option before it (`-m -n`). */
+function commitSkipsHooks(args, gap) {
+  for (let k = 0; k < args.length; k++) {
+    if (skipsHooks(args[k])) return true;
+    const arg = args[k];
+    if (!gap && (arg.startsWith("--") ? SEPARATE_VALUES.has(arg) : arg.startsWith("-") && /^-[a-zA-Z]*[mFcCt]$/.test(arg) && ![...arg.slice(1, -1)].some((c) => SHORT_VALUES.includes(c)))) k++;
+  }
+  return false;
+}
+
 /** What went wrong with a git child process, for a log line: its spawn error or its exit status and escaped stderr. */
 function failure(r) {
   return r.error ? escapeForLog(r.error.message) : `git exited ${r.status ?? r.signal}: ${escapeForLog(r.stderr.trim())}`;
@@ -1235,7 +1248,7 @@ function checkCommand(tokens, state) {
   const lower = name.toLowerCase();
   state.stepped = false;
   // A pager of cat or less, or none, only changes how a git command that makes no commit shows its output.
-  if (pager && !(lower === "git" && !MOVES.has(gitInvocation(words.slice(i + 1)).subcommand?.toLowerCase()))) setsEnvironment = true;
+  if (pager && !(lower === "git" && !makesCommits(resolveAlias(gitInvocation(words.slice(i + 1)).subcommand?.toLowerCase(), words.slice(i + 1), state).subcommand))) setsEnvironment = true;
   // A command other than git, echo, printf and the readers that names a .gitignore may rewrite it.
   if (lower !== "git" && lower !== "echo" && lower !== "printf" && !(READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) && words.some((w) => GITIGNORE.test(w))) state.changed = true;
   // A git subcommand that names one counts unless it only reads or stages.
@@ -1519,6 +1532,166 @@ function shifts(tokens, at) {
   return false;
 }
 
+// Subcommands git runs itself, which an alias can't replace.
+const BUILTINS = new Set([...MOVES, ...HARMLESS_GIT, "mv", "config", "update-index", "hash-object", "commit-tree"]);
+// What an alias that runs a shell command, or one the hook can't follow, stands for: it may make commits.
+const SHELL_ALIAS = "!";
+
+/** True if the git subcommand `sub` makes commits or moves a branch (MOVES), or is a SHELL_ALIAS. */
+function makesCommits(sub) {
+  return MOVES.has(sub) || sub === SHELL_ALIAS;
+}
+
+/**
+ * The git command a subcommand `sub` runs when it is an alias: the first word of `alias.<sub>` (from a `-c` among
+ * `options`, else from the git config of a directory the shell can be in), followed through other aliases; SHELL_ALIAS for
+ * an alias that starts with `!` or an option, or that goes round. `sub` itself when it isn't an alias.
+ */
+function resolveAlias(sub, options, state) {
+  const seen = new Set();
+  let current = sub;
+  let extra = [];
+  while (current !== undefined && !BUILTINS.has(current)) {
+    if (seen.has(current)) return { subcommand: SHELL_ALIAS, extra };
+    seen.add(current);
+    const value = aliasValue(current, options, state);
+    if (value === undefined) return { subcommand: current, extra };
+    const [first, ...rest] = aliasWords(value);
+    if (first === undefined || first.startsWith("!") || first.startsWith("-")) return { subcommand: SHELL_ALIAS, extra, shell: value };
+    extra = [...rest, ...extra];
+    current = first.toLowerCase();
+  }
+  return { subcommand: current, extra };
+}
+
+/** The words of an alias value, split as git splits them: on blanks, with single quotes, double quotes and backslashes. */
+function aliasWords(value) {
+  const out = [];
+  let word;
+  let quote = "";
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (quote !== "") {
+      if (c === quote) quote = "";
+      else if (c === "\\" && quote === '"' && i + 1 < value.length) word += value[++i];
+      else word += c;
+    } else if (c === "'" || c === '"') {
+      quote = c;
+      word ??= "";
+    } else if (c === "\\" && i + 1 < value.length) word = (word ?? "") + value[++i];
+    else if (/\s/.test(c)) {
+      if (word !== undefined) out.push(word);
+      word = undefined;
+    } else word = (word ?? "") + c;
+  }
+  if (word !== undefined) out.push(word);
+  return out;
+}
+
+// Git commands that are not aliases and don't skip the commit checks, whose options a shell alias's text can hold.
+const PLAIN_GIT = new Set(["push", "pull", "fetch", "clone", "init", "checkout", "switch", "branch", "tag", "stash", "remote", "clean", "reset", "restore", "rm", "apply", "describe", "reflog", "gc", "prune", "worktree", "submodule", "bisect", "archive", "bundle", "difftool", "mergetool", "notes", "ls-remote", "show-branch", "range-diff", "whatchanged", "count-objects", "fsck", "maintenance", "sparse-checkout", "version", "help"]);
+
+/**
+ * The message for a shell alias whose text `value` skips the checks, or undefined: `hooksPath` anywhere; `-f` or
+ * `--force` in a command (read as the shell reads words, split on `&&`, `||`, `;`, `|` and a newline) that runs `git add`
+ * or `git stage`; `-n` or `--no-verify` in a command that runs `git commit`, or a git command that is not one of git's
+ * own and no alias, or in a command that isn't git, naming `commit`. A git command that is an alias is judged as the
+ * command it runs; `options` are the git options of the command that runs the alias, and `seen` the shell aliases already read.
+ */
+function shellAliasProblem(value, options, state, seen = new Set()) {
+  if (/hookspath/i.test(value)) return MENTIONS_HOOKS_PATH;
+  if (seen.has(value)) return undefined;
+  seen.add(value);
+  const text = value.replace(/^!/, "");
+  const tokens = tokenize(text);
+  // A text the tokenizer can't read is split on its operators and blanks.
+  const parts = tokens.some((t) => t.unparsable)
+    ? text.split(/&&|\|\||[;|\n]/).map((p) => p.trim().split(/\s+/))
+    : shellParts(tokens);
+  for (const words of parts) {
+    if (words.length === 0) continue;
+    const problem = shellPartProblem(words, options, state, seen);
+    if (problem !== undefined) return problem;
+  }
+  return undefined;
+}
+
+/**
+ * The commands of a shell alias's `tokens`, as lists of words: a new one starts at each operator but `>`, except that the
+ * words after a substitution's `)` return to the command it was part of (`git commit -m "$(date)" -n`); what is
+ * inside `(` … `)` is a command of its own.
+ */
+function shellParts(tokens) {
+  const parts = [[]];
+  const outer = [];
+  let current = parts[0];
+  for (const t of tokens) {
+    if (t.op === undefined) {
+      if (t.word !== undefined) current.push(t.word);
+    } else if (t.op === "(") {
+      outer.push(current);
+      current = [];
+      parts.push(current);
+    } else if (t.op === ")" && outer.length > 0) current = outer.pop();
+    else if (t.op !== ">") {
+      current = [];
+      parts.push(current);
+    }
+  }
+  return parts;
+}
+
+/** The message for one command `words` of a shell alias's text that skips the checks, or undefined (shellAliasProblem). */
+function shellPartProblem(words, options, state, seen) {
+  const isGit = posix.basename(words[0]).toLowerCase() === "git";
+  let sub;
+  let args = words.slice(1);
+  if (isGit) {
+    const invocation = gitInvocation(args);
+    sub = invocation.subcommand?.toLowerCase();
+    args = invocation.args;
+    if (sub !== undefined && !BUILTINS.has(sub) && !PLAIN_GIT.has(sub)) {
+      // A subcommand that is none of git's own is an alias, as outside the shell alias; only one that can't be found is taken for a commit.
+      const resolved = resolveAlias(sub, [...options, ...invocation.options], state);
+      if (resolved.shell !== undefined) return shellAliasProblem(resolved.shell, options, state, seen);
+      if (resolved.subcommand !== SHELL_ALIAS) {
+        sub = resolved.subcommand;
+        args = [...resolved.extra, ...args];
+      }
+    }
+  }
+  const end = args.indexOf("--");
+  const given = end === -1 ? args : args.slice(0, end);
+  const joined = words.join(" ");
+  const adds = isGit ? sub === "add" || sub === "stage" : /\b(add|stage)\b/.test(joined);
+  const commits = isGit ? sub !== undefined && !adds && !BUILTINS.has(sub) && !PLAIN_GIT.has(sub) || sub === "commit" : /\bcommit\b/.test(joined);
+  if (adds && given.some(forces)) return "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules).";
+  if (commits && (isGit ? commitSkipsHooks(given, false) : given.some(skipsHooks))) return NO_VERIFY;
+  return undefined;
+}
+
+/** The value of `alias.<sub>`: the last `-c alias.<sub>=…` of the git `options` words, else the config of the directories the shell can be in; undefined if none. */
+function aliasValue(sub, options, state) {
+  let value;
+  for (const w of options) {
+    const m = /^(?:-c)?alias\.([^=]+)=(.*)$/is.exec(w);
+    if (m !== null && m[1].toLowerCase() === sub) value = m[2];
+  }
+  if (value !== undefined) return value;
+  // Each `-C` moves git to a directory relative to the one before.
+  const moves = [];
+  for (let k = 0; k < options.length; k++) {
+    if (options[k] === "-C" && options[k + 1] !== undefined) moves.push(options[++k]);
+    else if (options[k] === "-c") k++;
+  }
+  for (const dir of new Set([state.primary, ...state.dirs].map((d) => moves.reduce((at, m) => posix.resolve(at, m), d)))) {
+    if (!isDirectory(dir)) continue;
+    const r = spawnSync("git", ["config", "--get", `alias.${sub}`], { cwd: dir, env: GIT_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    if (r.status === 0) return r.stdout.trim();
+  }
+  return undefined;
+}
+
 /**
  * Why the command `tokens`, whose command word's base name is `name`, is blocked when it runs git, or undefined.
  * `setsEnvironment` says whether a variable outside the allowlist is set, unset or cleared for it. A git command that
@@ -1537,9 +1710,16 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   if (tokens.some((t) => t.expands) || tokens[invocation.at + 1]?.glob) return UNPARSABLE;
   // `git-$X`: the subcommand comes from a variable or a substitution (cut from the word, so the name ends at `git-`).
   if (invocation.at === -1 && (tokens[0].splits || invocation.subcommand === "" || invocation.subcommand.includes("$"))) return SHIFTS;
-  const { options, args } = invocation;
-  // A case-insensitive disk runs `git SUBTREE` as git-subtree.
-  const subcommand = invocation.subcommand?.toLowerCase();
+  const { options } = invocation;
+  // A case-insensitive disk runs `git SUBTREE` as git-subtree. An alias is the command it runs.
+  const resolved = name.toLowerCase() === "git" ? resolveAlias(invocation.subcommand?.toLowerCase(), words.slice(1, invocation.at + 1), state) : { subcommand: invocation.subcommand?.toLowerCase(), extra: [] };
+  const { subcommand } = resolved;
+  if (resolved.shell !== undefined) {
+    const problem = shellAliasProblem(resolved.shell, words.slice(1, invocation.at + 1), state);
+    if (problem !== undefined) return problem;
+  }
+  // The alias's own words come before the command's.
+  const args = [...resolved.extra, ...invocation.args];
   // update-index reads options after a `--` that `--cacheinfo <mode> <object> <path>` takes as its path.
   const end = subcommand === "update-index" ? -1 : args.indexOf("--");
   if ((subcommand === "add" || subcommand === "stage" || subcommand === "update-index") && chmods(end === -1 ? args : args.slice(0, end))) state.changed = true;
@@ -1549,10 +1729,10 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   // counts wherever it is.
   const unreadable = tokens.slice(1, invocation.at + 2).some((t) => t.dynamic || t.glob || t.param) || chdirs.some((c) => directoryOf(c, state.primary) === undefined);
   const runsUnchecked = setsEnvironment || configures || unreadable || options.some((o) => OTHER_REPOSITORY.has(o.split("=", 1)[0]));
-  if (runsUnchecked && !MOVES.has(subcommand)) state.changed = true;
+  if (runsUnchecked && !makesCommits(subcommand)) state.changed = true;
   // A dropped word is any number of words, which these rules can't count.
   const gap = state.dropped.some((p) => p >= invocation.at + 2);
-  const argTokens = tokens.slice(tokens.length - args.length);
+  const argTokens = [...resolved.extra.map((word) => ({ word })), ...tokens.slice(tokens.length - invocation.args.length)];
   if ((gap || argTokens.some((t) => t.splits || t.spreads)) && ["add", "stage", "update-index", "mv", "hash-object", "config"].includes(subcommand)) state.changed = true;
   if (subcommand === "add" || subcommand === "stage") return checkAdd(args);
   if (subcommand === "update-index") return checkUpdateIndex(args);
@@ -1563,11 +1743,11 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   if (MAKES_REPOSITORY.has(subcommand) && !(subcommand === "worktree" && args[0]?.toLowerCase() === "list")) state.repository = true;
   // A word up to the subcommand that can shift git's words (shifts) can hold the real subcommand and its options, so the
   // hook can't tell what runs or where.
-  if (!MOVES.has(subcommand)) return shifts(tokens, invocation.at) ? SHIFTS : undefined;
+  if (!makesCommits(subcommand)) return shifts(tokens, invocation.at) ? SHIFTS : undefined;
   // A command that makes commits or moves a branch gets its own message first.
   if (subcommand === "commit") {
     const end = args.indexOf("--");
-    if ((end === -1 ? args : args.slice(0, end)).some(skipsHooks)) return NO_VERIFY;
+    if (commitSkipsHooks(end === -1 ? args : args.slice(0, end), gap)) return NO_VERIFY;
     if (gap || hasUncountedArgs(argTokens, end)) return ARGS;
   }
   if (configures) return CONFIG;

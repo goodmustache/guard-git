@@ -3,7 +3,7 @@
 // them (GUARD-004 to GUARD-009).
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { errorForLog, escapeForLog } from "../log.mjs";
 import { testEnv } from "./helpers/env.ts";
@@ -200,6 +200,17 @@ describe("[GUARD-004] [GUARD-008] guard-git hook: git add", () => {
     ["env -i git add -f x", FORCE], // a flag without a value is only skipped
   ])("blocks %j", (command, message) => {
     expect(spawnHook(command)).toMatchObject(blocked(message));
+  });
+
+  it("reads an alias from the repository a -C option names", () => {
+    const other = hooked();
+    git(other, "config", "alias.nv", "commit -n");
+    git(other, "config", "alias.ci", "commit");
+    const project = hooked();
+    expect(spawnHook(`git -C ${other} nv -m x`, { project })).toMatchObject(blocked(NO_VERIFY));
+    expect(spawnHook(`git -C ${other} ci -m x`, { project })).toMatchObject(allowed);
+    expect(spawnHook(`git -C ${dirname(other)} -C ${basename(other)} nv -m x`, { project })).toMatchObject(blocked(NO_VERIFY));
+    expect(spawnHook(`git -C ${other} commit -n -m x`, { project })).toMatchObject(blocked(NO_VERIFY));
   });
 
   it.each(FORCE_SPELLINGS)("git add accepts %s as --force", (spelling) => {
@@ -2508,6 +2519,52 @@ describe("[GUARD-005] guard-git hook: git config reads, safe keys, editors and p
   });
 });
 
+describe("[GUARD-005] [GUARD-006] guard-git hook: aliases of git commands", () => {
+  const alias = (name: string, value: string) => {
+    const project = repo();
+    git(project, "config", `alias.${name}`, value);
+    return project;
+  };
+
+  it.each([
+    ["ci", "commit", "git ci -m x"],
+    ["ci", "commit -v", "git ci -m x"],
+    ["ci", "commit", "git CI -m x"],
+    ["save", "ci", "git save -m x"],
+    ["sw", "!git switch", "git sw main"],
+    ["go", "!sh -c 'git commit -m x'", "git go"],
+    ["rb", "-c x=y rebase", "git rb main"],
+    ["a", "b", "git a"],
+  ])("blocks alias %s = %j: %s", (name, value, command) => {
+    const project = alias(name, value);
+    if (name === "save") git(project, "config", "alias.ci", "commit");
+    if (name === "a") git(project, "config", "alias.b", "a");
+    expect(spawnHook(command, { project })).toMatchObject(blocked(UNSET));
+  });
+
+  it("blocks an alias given by -c", () => {
+    expect(spawnHook("git -c alias.ci=commit ci -m x", { project: repo() })).toMatchObject(blocked(CONFIG));
+  });
+
+  it.each([
+    ["st", "status -s", "git st"],
+    ["lg", "log --oneline", "git lg"],
+    ["co", "log", "git co"],
+  ])("allows alias %s = %j: %s", (name, value, command) => {
+    expect(spawnHook(command, { project: alias(name, value) })).toMatchObject(allowed);
+  });
+
+  it("ignores an alias for a git command, which git doesn't use", () => {
+    expect(spawnHook("git log", { project: alias("log", "commit") })).toMatchObject(allowed);
+  });
+
+  it("allows an alias of a command that makes commits once the hooks are set", () => {
+    const project = hooked();
+    git(project, "config", "alias.ci", "commit");
+    expect(spawnHook("git ci -m x", { project })).toMatchObject(allowed);
+  });
+});
+
 describe("[GUARD-005] guard-git hook: git config options after the first name", () => {
   const project = hooked();
 
@@ -2729,6 +2786,92 @@ describe("[GUARD-005] guard-git hook: appending an ignore rule", () => {
     expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
   });
 });
+
+describe("[GUARD-005] guard-git hook: the words of an alias", () => {
+  const aliased = (name: string, value: string) => {
+    const project = hooked();
+    git(project, "config", `alias.${name}`, value);
+    return project;
+  };
+
+  it.each([
+    ["cnv", "commit --no-verify", "git cnv -m x", NO_VERIFY],
+    ["nv", "commit -n", "git nv -m x", NO_VERIFY],
+    ["nv", "commit -nm y", "git nv", NO_VERIFY],
+    ["quiet", "commit --no-v", "git quiet -m x", NO_VERIFY],
+    ["a", "b --no-verify", "git a -m x", NO_VERIFY],
+    ["fadd", "add -f", "git fadd -A", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+    ["fadd", "add --force", "git fadd x", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+    ["sk", "!git commit --no-verify", "git sk -m x", NO_VERIFY],
+    ["sk", "!git commit -n -m x", "git sk", NO_VERIFY],
+    ["sk", "!git config core.hooksPath /dev/null", "git sk", HOOKS_PATH],
+    ["sk", "!git add -f x", "git sk", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+    ["q", "commit \"--no-verify\"", "git q", NO_VERIFY],
+    ["sh12", "!git ci -n", "git sh12", NO_VERIFY],
+    ["sh12", "!git add x && git ci -n", "git sh12", NO_VERIFY],
+    ["sh14", "!git add -f x && git push", "git sh14", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+    ["sh14", "!git add x; git stage --force y", "git sh14", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+    ["q1", "!git commit -m \"wip; save\" --no-verify", "git q1", NO_VERIFY],
+    ["q2", "!git commit -m \"a|b\" -n", "git q2", NO_VERIFY],
+    ["q3", "!git add -A \"x;y\" -f", "git q3", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+    ["q9", "!git commit -m \"x\" \\\n -n", "git q9", NO_VERIFY],
+    ["q10", "!git commit -m 'a && b' -n", "git q10", NO_VERIFY],
+    ["sub1", '!git commit -m "wip $(date)" --no-verify', "git sub1", NO_VERIFY],
+    ["sub2", '!git commit -m "`date`" -n', "git sub2", NO_VERIFY],
+    ["sub4", '!git commit -m "$(git log -1 --format=%s)" --amend -n', "git sub4", NO_VERIFY],
+    ["sub3", "!git add $(git ls-files -m) -f", "git sub3", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
+  ])("blocks alias %s = %j: %s", (name, value, command, message) => {
+    const project_ = aliased(name, value);
+    if (name === "a") git(project_, "config", "alias.b", "commit");
+    expect(spawnHook(command, { project: project_ })).toMatchObject(blocked(message));
+  });
+
+  it.each([
+    ["ci", "commit -v", "git ci -m x"],
+    ["ci", 'commit -m "a b"', "git ci"],
+    ["lg", "log --oneline -n 5", "git lg"],
+    ["sk", "!git log --oneline", "git sk"],
+    ["st", "status -s", "git st"],
+    ["sh13", "!git add -A && git commit -m wip && git push -f", "git sh13"],
+    ["sh13", "!git add -A | git commit -m wip || git push --force", "git sh13"],
+    ["sh15", "!git commit -m wip && git log -n 3", "git sh15"],
+    ["q4", "!git commit -m \"a; -n\"", "git q4"],
+    ["q5", "!git add -A \"x;y -f\" && git push", "git q5"],
+    ["cm", "commit -m", "git cm -n"],
+  ])("allows alias %s = %j: %s", (name, value, command) => {
+    expect(spawnHook(command, { project: aliased(name, value) })).toMatchObject(allowed);
+  });
+
+  it("reads the alias a shell alias runs", () => {
+    const project = aliased("sh18", "!git cm -n");
+    git(project, "config", "alias.cm", "commit -m");
+    expect(spawnHook("git sh18", { project })).toMatchObject(allowed);
+    expect(spawnHook("git cm -n", { project })).toMatchObject(allowed);
+    git(project, "config", "alias.sh19", "!git fa x");
+    git(project, "config", "alias.fa", "add -f");
+    expect(spawnHook("git sh19", { project })).toMatchObject(blocked("`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."));
+    git(project, "config", "alias.sh20", "!git cn -m x");
+    git(project, "config", "alias.cn", "commit -n");
+    expect(spawnHook("git sh20", { project })).toMatchObject(blocked(NO_VERIFY));
+  });
+
+  it("puts the words of a chain of aliases before the command's own", () => {
+    const project = aliased("outer", "inner -m y");
+    git(project, "config", "alias.inner", "commit --no-verify");
+    expect(spawnHook("git outer", { project })).toMatchObject(blocked(NO_VERIFY));
+  });
+});
+describe("[GUARD-005] guard-git hook: a commit message that looks like an option", () => {
+  it.each(["git commit -m -n", "git commit -am -n", "git commit --message -n", "git commit -m -n --amend"])("allows %s", (command) => {
+    // Kills reading the value of -m or --message as an option of its own.
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(allowed);
+  });
+
+  it.each(["git commit -m x -n", "git commit -m -n -n", "git commit -nm x", "git commit --message x --no-verify"])("blocks %s", (command) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(NO_VERIFY));
+  });
+});
+
 
 describe("[GUARD-005] guard-git hook: -c with a safe config key", () => {
   it.each([
