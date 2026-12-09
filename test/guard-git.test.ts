@@ -348,6 +348,7 @@ describe("guard-git hook: git commit", () => {
     'git config core.hoo"ksP"ath x',
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git commit -m x",
     "printf '[core]\\nhookspath = x\\n' >> .git/config",
+    "printf '[core]\\nhookspath = x\\n' >>! .git/config",
     "git status; echo hooksPath",
     "git status # core.hooksPath",
   ])("[GUARD-004] blocks %j, which mentions core.hooksPath", (command) => {
@@ -878,6 +879,9 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     ["cat x >| ./.git/HEAD", GIT_WRITE],
     ["echo x 2>> .GIT/packed-refs", GIT_WRITE],
     ["cat <> .git/HEAD", GIT_WRITE],
+    ["echo x &>! .git/config", GIT_WRITE],
+    ["echo x &>>! .git/config", GIT_WRITE],
+    ["echo x &> .git/config", GIT_WRITE],
     // A command earlier in the input changes what the hooks check before the input runs.
     ["printf '!tests/fixtures/*.pdf\\n' >> .gitignore && git add -A && git commit -m x", SAME_INPUT],
     ["echo '!fixtures/sample.pdf' > tests/.gitignore && git add tests && git commit -m x", SAME_INPUT],
@@ -2824,6 +2828,12 @@ describe("[GUARD-005] guard-git hook: appending an ignore rule", () => {
     expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
   });
 
+  it("reads >>! as an append and >! as a write", () => {
+    expect(spawnHook("echo dist/ >>! .gitignore; git commit -m x", { project })).toMatchObject(allowed);
+    expect(spawnHook("echo dist/ &>>! .gitignore; git commit -m x", { project })).toMatchObject(allowed);
+    expect(spawnHook("echo dist/ &>> .gitignore; git commit -m x", { project })).toMatchObject(allowed);
+  });
+
   describe("a file with no final newline", () => {
     const withIgnore = (text: string) => hooked({ ".gitignore": text });
 
@@ -2871,6 +2881,10 @@ describe("[GUARD-005] guard-git hook: appending an ignore rule", () => {
     "sed -i 's/x//' .gitignore; git commit -m x",
     "cp x .gitignore; git commit -m x",
     "echo dist/ >> .gitignore >| .gitignore; git commit -m x",
+    "echo '' >! .gitignore; git commit -m x",
+    "echo x &>! .gitignore; git commit -m x",
+    "echo x &> .gitignore; git commit -m x",
+    "echo x &>>! .gitignore; echo y &>! .gitignore; git commit -m x",
     "git rm .gitignore; git commit -m x",
     "git mv .gitignore x; git commit -m x",
     "git checkout HEAD~1 -- .gitignore; git commit -m x",

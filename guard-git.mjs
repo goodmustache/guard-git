@@ -328,8 +328,11 @@ export function tokenize(text, heredoc = false) {
         i = body.end;
       }
     } else if (c === "&" && text[i + 1] === ">") {
-      op(">");
-      i += text[i + 2] === ">" ? 2 : 1;
+      // `&>>` appends; zsh's `&>!` and `&>>!` are `&>` and `&>>`.
+      const append = text[i + 2] === ">";
+      op(">", append ? { append } : undefined);
+      i += append ? 2 : 1;
+      if (text[i + 1] === "!") i++;
     } else if (c === ";" || c === "&" || c === "|") op(";", c === "|" ? { pipe: true } : undefined);
     else if ((c === "<" || c === ">") && text[i + 1] === "(") {
       // A process substitution, part of a word.
@@ -357,6 +360,8 @@ export function tokenize(text, heredoc = false) {
       // `>&`, `<&`, `>|`, `>>` and `<<<` are one operator.
       if (append || text[i + 1] === "&" || (c === ">" && text[i + 1] === "|")) i++;
       else if (here) i += 2;
+      // zsh's `>!` and `>>!` are `>` and `>>`.
+      if (c === ">" && text[i + 1] === "!") i++;
     } else if (c === "(" && !inWord) {
       // `((` where a word can start is arithmetic.
       const arith = text[i + 1] === "(";
