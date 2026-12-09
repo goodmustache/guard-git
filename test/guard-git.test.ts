@@ -977,6 +977,10 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     "git config --get user.name; git commit -m x",
     "git config get user.name && git commit -m x",
     "git config --list; git commit -m x",
+    "git config -l; git commit -m x",
+    "git config --global --get-regexp alias; git commit -m x",
+    "git config --file x.cfg --get core.x; git commit -m x",
+    "git config get --all user.name; git commit -m x",
     "for f g in a b c d; do :; done; git commit -m x",
     "git config --global user.name; git commit -m x",
     "git config --show-origin; git commit -m x", // no name: git only prints usage
@@ -1168,6 +1172,11 @@ describe("[GUARD-005] guard-git hook: variables set, unset or cleared on or befo
     ["foreach f PATH (x /tmp/fake) :; end; git commit -m x", SAME_INPUT],
     ["select f GIT_DIR in x y; do :; done; git commit -m x", SAME_INPUT],
     ["for f path in x y; do :; done; git commit -m x", SAME_INPUT],
+    ["git config core.fsmonitor --get-x; git commit -m x", SAME_INPUT],
+    ["git config alias.x -l; git commit -m x", SAME_INPUT],
+    ["git config core.x --list; git commit -m x", SAME_INPUT],
+    ["git config set core.d --get-y; git commit -m x", SAME_INPUT],
+    ["git config core.x -- --get; git commit -m x", SAME_INPUT],
     ["read PATH <<< /tmp/fake; git commit -m x", SAME_INPUT],
     ["getopts a PATH; git commit -m x", SAME_INPUT],
     ["mapfile PATH < x; git commit -m x", SAME_INPUT],
@@ -1509,7 +1518,7 @@ describe("guard-git hook: a host's guard-git/ and git subtree", () => {
   });
 
   it.each<[string, string, (dir: string) => void, string]>([
-    ["-c user.name=x", "git -c user.name=x ", () => {}, CONFIG],
+    ["-c a=b", "git -c a=b ", () => {}, CONFIG],
     ["BUN_OPTIONS=x", "BUN_OPTIONS=x git ", () => {}, ENVIRONMENT],
     ["an edited guard-git/guard-git.mjs", "git ", (dir) => writeFileSync(join(dir, "guard-git", "guard-git.mjs"), "x\n"), DIFFER],
   ])("[GUARD-005] git subtree pull is blocked as git merge is, with %s", (_name, prefix, change, message) => {
@@ -2308,5 +2317,147 @@ describe("[GUARD-004] [GUARD-005] [GUARD-007] [GUARD-008] [GUARD-009] guard-git 
 
   it.each(["echo $'a\\tb'", "ls {a,b}.txt", "echo $'\\x67'o"])("allows %j: an unreadable form that builds no git", async (command) => {
     expect(await verdictOf(command)).toBeUndefined();
+  });
+});
+
+describe("[GUARD-005] guard-git hook: git config reads, safe keys, editors and pagers", () => {
+  const project = hooked();
+
+  it.each([
+    // Options that only pick a type, a default or a format make a read.
+    "git config --type bool core.bare; git commit -m x",
+    "git config --type=bool core.bare; git commit -m x",
+    "git config --default x core.y; git commit -m x",
+    "git config --fixed-value core.y; git commit -m x",
+    "git config --bool-or-int core.y; git commit -m x",
+    "git config --expiry-date core.y; git commit -m x",
+    "git config -zl; git commit -m x",
+    "git config -z -l; git commit -m x",
+    "git config --null --name-only core.y; git commit -m x",
+    "git config --file x.cfg --type=int core.y; git commit -m x",
+    // A read of a config file doesn't name it as a change.
+    "git config -f ~/.gitconfig -l; git commit -m x",
+    "git config --file ~/.gitconfig --get user.name; git commit -m x",
+    "git config --global -l --show-origin; git commit -m x",
+    // A write of a safe key changes nothing the hooks check.
+    'git config user.email "a@b.c" && git commit -m x',
+    "git config user.name x && git commit -m x",
+    "git config --global core.editor vim && git commit -m x",
+    "git config --unset user.signingkey; git commit -m x",
+    "git config --local --add user.name x; git commit -m x",
+    "git config set user.name x; git commit -m x",
+    "git config unset user.name; git commit -m x",
+    "git config --global pull.rebase true; git commit -m x",
+    "git config -f ~/.gitconfig user.email a@b.c; git commit -m x",
+    "git config USER.Email a@b.c; git commit -m x",
+    // -c with an editor or an identity only chooses one.
+    "git -c sequence.editor=: rebase -i --autosquash main",
+    "git -c core.editor=vim commit -m x",
+    "git -c user.name=a -c user.email=b@c.d commit -m x",
+    "git -ccore.editor=vim commit -m x",
+    "git -c sequence.editor=: log; git commit -m x",
+    // A pager of cat or less, or none, on a command that makes no commit.
+    "GIT_PAGER=cat git log -3; git commit -m x",
+    "PAGER=cat git log; git commit -m x",
+    "GIT_PAGER=less git diff; git commit -m x",
+    "GIT_PAGER= git log; git commit -m x",
+    "env GIT_PAGER=cat git show HEAD; git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    ["git config core.hooksPath x; git commit -m x", HOOKS_PATH],
+    ["git config core.fsmonitor x; git commit -m x", SAME_INPUT],
+    ["git config core.sshCommand x; git commit -m x", SAME_INPUT],
+    ["git config --global core.pager x; git commit -m x", SAME_INPUT],
+    ["git config pager.log x; git commit -m x", SAME_INPUT],
+    ["git config sequence.editor x; git commit -m x", SAME_INPUT],
+    ["git config diff.external x; git commit -m x", SAME_INPUT],
+    ["git config filter.a.clean x; git commit -m x", SAME_INPUT],
+    ["git config gpg.program x; git commit -m x", SAME_INPUT],
+    ["git config credential.helper x; git commit -m x", SAME_INPUT],
+    ["git config core.askpass x; git commit -m x", SAME_INPUT],
+    ["git config core.worktree x; git commit -m x", SAME_INPUT],
+    ["git config core.bare true; git commit -m x", SAME_INPUT],
+    ["git config alias.ci commit; git commit -m x", SAME_INPUT],
+    ["git config include.path x; git commit -m x", SAME_INPUT],
+    ["git config includeIf.gitdir:/x.path y; git commit -m x", SAME_INPUT],
+    ["git config web.cmd x; git commit -m x", SAME_INPUT],
+    ["git config web.command x; git commit -m x", SAME_INPUT],
+    ["git config core.unknownkey x; git commit -m x", SAME_INPUT],
+    ["git config user.email $(echo x); git commit -m x", SAME_INPUT],
+    ["git config $K x; git commit -m x", SAME_INPUT],
+    ["git config --edit; git commit -m x", SAME_INPUT],
+    ["git config --type bool core.bare true; git commit -m x", SAME_INPUT],
+    ["git config --type bool -- core.bare true; git commit -m x", SAME_INPUT],
+    ["git config --global --remove-section user; git commit -m x", SAME_INPUT],
+    ["git -c core.pager=x commit -m x", CONFIG],
+    ["git -c user.name=a -c core.fsmonitor=x commit -m x", CONFIG],
+    ["git -c sequence.editor=x -c alias.y=z rebase -i main", CONFIG],
+    ["git -c user.name=$(echo a) commit -m x", CONFIG],
+    ["git --config-env=user.name=X commit -m x", CONFIG],
+    ["git -c core.pager=x log; git commit -m x", SAME_INPUT],
+    ["GIT_PAGER=cat git commit -m x", ENVIRONMENT],
+    ["GIT_PAGER=cat git rebase -i main", ENVIRONMENT],
+    ["PAGER=cat; git commit -m x", SAME_INPUT],
+    ["GIT_PAGER='cat -n' git log; git commit -m x", SAME_INPUT],
+    ["PAGER=less$X git log; git commit -m x", SAME_INPUT],
+    ["GIT_PAGER=cat GIT_DIR=x git log; git commit -m x", SAME_INPUT],
+    ["GIT_PAGER=cat HOME=/tmp git log; git commit -m x", SAME_INPUT],
+  ])("blocks %j", (command, message) => {
+    expect(spawnHook(command, { project })).toMatchObject(blocked(message));
+  });
+});
+
+describe("[GUARD-005] guard-git hook: git config options after the first name", () => {
+  const project = hooked();
+
+  it.each(["--global", "--show-origin", "--local", "--bool", "-z", "--name-only", "--path", "--type=path", "--system", "--null"])("blocks core.hooksPath followed by %s", (option) => {
+    // Kills honouring a read option anywhere in the words: git takes it as the value.
+    expect(spawnHook(`git config core.hooksPath ${option}`, { project })).toMatchObject(blocked(HOOKS_PATH));
+    expect(spawnHook(`git config --global core.hooksPath ${option}`, { project })).toMatchObject(blocked(HOOKS_PATH));
+  });
+
+  it.each([
+    ["git config core.q --global; git commit -m x", SAME_INPUT],
+    ["git config core.q --type bool; git commit -m x", SAME_INPUT],
+    ["git config --global core.q --type bool; git commit -m x", SAME_INPUT],
+    ["git config core.q --show-origin; git commit -m x", SAME_INPUT],
+    ["git config --global core.hooksPath --type bool", HOOKS_PATH],
+  ])("blocks %j", (command, message) => {
+    expect(spawnHook(command, { project })).toMatchObject(blocked(message));
+  });
+
+  it.each([
+    "git config --get user.name; git commit -m x",
+    "git config --global --get-regexp alias; git commit -m x",
+    "git config --type bool core.bare; git commit -m x",
+    "git config -f ~/.gitconfig -l; git commit -m x",
+    "git config user.email a@b.c; git commit -m x",
+    "git config user.email --global; git commit -m x", // a safe key with a literal value
+    "git config --global core.editor vim; git commit -m x",
+    "git config --unset user.signingkey; git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+});
+
+describe("[GUARD-005] guard-git hook: -c with a safe config key", () => {
+  it.each([
+    "git -c commit.gpgsign=false commit -m x",
+    "git -c tag.gpgsign=false tag -a v1 -m x",
+    "git -c core.autocrlf=false commit -m x",
+    "git -c push.default=current commit -m x",
+  ])("allows %s", (command) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(allowed);
+  });
+
+  it.each([
+    ["git -c core.hooksPath=/dev/null commit -m x", HOOKS_PATH],
+    ["git -c commit.gpgsign=$X commit -m x", CONFIG],
+    ["git -c core.pager=x log; git commit -m x", SAME_INPUT],
+  ])("blocks %s", (command, message) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(message));
   });
 });

@@ -771,15 +771,100 @@ function chmods(args) {
   return args.some((o) => isOption(o, "--chmod"));
 }
 
-/** True unless `git config`'s `args` only read: `get`, `list`, `--get…`, `--list`, or one name with options that only choose a file or format. */
+/** True unless `git config`'s `args` only read: `get`, `list`, `--get…`, `--list`, or one name with options that only choose a scope, a file, a type or a default. */
+// git config options that take the next word as their value.
+const CONFIG_VALUES = new Set(["--file", "-f", "--blob", "--type", "--default", "--comment", "--value", "--url"]);
+// Options that only pick what git config reads or how it shows it, without a value of their own.
+const CONFIG_READS = new Set(["--global", "--system", "--local", "--worktree", "--includes", "--no-includes", "--show-origin", "--show-scope", "--null", "-z", "--name-only", "--bool", "--int", "--bool-or-int", "--path", "--expiry-date", "--fixed-value"]);
+// The options that take a value, in their `--name=value` form.
+const CONFIG_VALUE_FORMS = /^--(file|blob|type|default|url)=/;
+// A cluster of -z and -l with an l, which lists.
+const CONFIG_LISTS = /^-[zl]*l[zl]*$/;
 function writesConfig(tokens) {
   const args = tokens.map((t) => t.word);
-  if (args[0] === "get" || args[0] === "list") return false;
-  if (args.some((a) => a.startsWith("--get") || a === "--list" || a === "-l")) return false;
+  // git config reads options up to its first word that isn't one, or `--`; a read option after that is a name or a value
+  // (`git config core.x --get-x` sets core.x).
+  let k = 0;
+  for (; k < tokens.length && !tokens[k].splits && !tokens[k].spreads && !tokens[k].dynamic && !tokens[k].param; k++) {
+    if (args[k] === "--" || !args[k].startsWith("-") || args[k] === "-") break;
+    if (args[k].startsWith("--get") || args[k] === "--list" || CONFIG_LISTS.test(args[k])) return false;
+    if (CONFIG_VALUES.has(args[k])) k++;
+  }
+  if (k < tokens.length && (args[k] === "get" || args[k] === "list") && !tokens[k].splits && !tokens[k].spreads) return false;
   // A word that can be several words, none or any option may write.
   if (tokens.some((t) => t.splits || t.spreads || t.dynamic || t.param)) return true;
-  const reads = ["--global", "--system", "--local", "--worktree", "--includes", "--no-includes", "--show-origin", "--show-scope", "--null", "-z", "--name-only", "--bool", "--int", "--path"];
-  return args.some((a) => a.startsWith("-") && !reads.includes(a)) || args.filter((a) => !a.startsWith("-")).length > 1;
+  // Count the names and values: the words from the first that isn't an option (or `--`) on, all of which are names or
+  // values, and, before it, none. An option before it that is not a read may write.
+  let words = 0;
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j];
+    if (j >= k) {
+      words += a === "--" && j === k ? args.length - j - 1 : args.length - j;
+      break;
+    }
+    if (CONFIG_VALUES.has(a)) j++;
+    else if (!CONFIG_READS.has(a) && !CONFIG_VALUE_FORMS.test(a)) return true;
+  }
+  return words > 1;
+}
+
+// Config keys a write of which changes nothing the hooks check or runs: an identity, the editor (as GUARD-005 accepts
+// EDITOR), and settings of git's own behavior. No key here runs a command other than the editor.
+const SAFE_CONFIG_KEYS = /^(user\.[a-z][a-z0-9-]*|core\.(editor|autocrlf|filemode|ignorecase|quotepath)|init\.defaultbranch|pull\.(rebase|ff)|push\.(default|autosetupremote)|color\.ui|commit\.gpgsign|tag\.gpgsign)$/;
+// Options of a `git config` write that don't change which key it writes or which command it runs.
+const CONFIG_WRITES = new Set([...CONFIG_READS, "--add", "--replace-all", "--unset", "--unset-all"]);
+// A config file that holds code the hooks run.
+const HOOK_FILE = /guard-git|githooks|repo-guard|cli\.mjs|log\.mjs|forbidden\.mjs|pre-commit|reference-transaction/i;
+
+/**
+ * True if `git config`'s `tokens` write only a safe key (SAFE_CONFIG_KEYS), with a literal key and value: one key, at
+ * most two more words, no option other than a scope, a file (not one of the hooks' files), a type or an add or unset.
+ */
+function setsSafeConfigKey(tokens) {
+  if (tokens.some((t) => t.splits || t.spreads || t.dynamic || t.param || t.glob || t.expands)) return false;
+  const args = tokens.map((t) => t.word);
+  const positional = [];
+  for (let j = 0; j < args.length; j++) {
+    const a = args[j];
+    // Options end at the first name, or at `--`: every word from there on is a name or a value.
+    if (a === "--") {
+      positional.push(...args.slice(j + 1));
+      break;
+    }
+    if (!a.startsWith("-") || a === "-") {
+      positional.push(...args.slice(j));
+      break;
+    }
+    if (a === "--file" || a === "-f") {
+      if (args[++j] === undefined || HOOK_FILE.test(args[j])) return false;
+    } else if (a === "--type") j++;
+    else if (a.startsWith("--file=")) {
+      if (HOOK_FILE.test(a)) return false;
+    } else if (!CONFIG_WRITES.has(a) && !a.startsWith("--type=")) return false;
+  }
+  // `git config set <key> <value>` and `unset <key>` name the action first.
+  if (positional[0] === "set" || positional[0] === "unset") positional.shift();
+  return positional.length >= 1 && positional.length <= 3 && SAFE_CONFIG_KEYS.test(positional[0].toLowerCase());
+}
+
+// A `-c` key that runs no command: `sequence.editor` and the SAFE_CONFIG_KEYS.
+const isSafeCKey = (key) => key === "sequence.editor" || SAFE_CONFIG_KEYS.test(key);
+
+/**
+ * True if git's global options in `tokens` (the words after `git`, up to and including the subcommand's index `at`) have
+ * a `-c`, `--config-env` or `--exec-path=` other than a `-c` with a literal safe key (isSafeCKey) and a literal value.
+ */
+function configuresGit(tokens, at) {
+  for (let j = 0; j <= at && j < tokens.length; j++) {
+    const word = tokens[j].word;
+    if (word.startsWith("--config-env") || word.startsWith("--exec-path=")) return true;
+    if (!word.startsWith("-c")) continue;
+    const pair = word === "-c" ? tokens[++j] : tokens[j];
+    if (pair === undefined) return true;
+    const text = word === "-c" ? pair.word : pair.word.slice(2);
+    if (pair.splits || pair.spreads || pair.dynamic || pair.param || pair.glob || pair.expands || !isSafeCKey(text.split("=", 1)[0].toLowerCase())) return true;
+  }
+  return false;
 }
 
 const SKIPS = "the pre-commit hook that refuses PDFs and raw/ output";
@@ -792,6 +877,8 @@ const READS_PATHS =
 const ARGS =
   "`git commit` is not allowed with an unquoted substitution, or a word that came out of one with nothing in it, among its arguments, and a quoted variable or substitution that is not the value of an option: the hook can't tell whether the words it makes include `--no-verify` or `-n`. Quote the substitution as an option's value (`-m \"$(…)\"`).";
 const HOOKS_PATH = /hookspath/i;
+// An assignment of the pager that shows git's output to a program that only shows it, or to none.
+const PAGER_ASSIGNMENT = /^(GIT_PAGER|PAGER)=(cat|less)?$/;
 const MENTIONS_HOOKS_PATH = `a command that mentions core.hooksPath is not allowed: ${HOOKS} depend on it.`;
 // git subcommands that make commits or move a branch (GUARD-005); subtree runs commit-tree and merge.
 const MOVES = new Set(["am", "branch", "checkout", "cherry-pick", "commit", "fast-import", "merge", "pull", "rebase", "reset", "revert", "stash", "subtree", "switch", "update-ref"]);
@@ -1013,6 +1100,8 @@ function checkCommand(tokens, state) {
   const words = tokens.map((t) => t.word);
   let i = 0;
   let setsEnvironment = false;
+  // Whether a pager that only shows output (PAGER_ASSIGNMENT) is set for the command.
+  let pager = false;
   // Whether anything is set, unset or cleared for the command, whatever the variable (readsOnly).
   let assigned = false;
   // The directories env's -C and --chdir move the command to, as tokens (whereProblem).
@@ -1021,7 +1110,9 @@ function checkCommand(tokens, state) {
   for (;;) {
     for (; i < words.length && ASSIGNMENT.test(words[i]); i++) {
       assigned = true;
-      setsEnvironment ||= changesVariable(words[i]);
+      if (!changesVariable(words[i])) continue;
+      if (PAGER_ASSIGNMENT.test(words[i]) && !tokens[i].dynamic && !tokens[i].param && !tokens[i].splits && !tokens[i].spreads) pager = true;
+      else setsEnvironment = true;
     }
     // Wrappers, their options and values, and the name start after the leading assignments (shiftsName).
     if (first === -1) first = i;
@@ -1060,7 +1151,7 @@ function checkCommand(tokens, state) {
   }
   if (i >= words.length) {
     // Assignments alone set variables for the rest of the shell.
-    if (setsEnvironment) state.changed = true;
+    if (setsEnvironment || pager) state.changed = true;
     return undefined;
   }
   if (tokens[i].glob || tokens[i].expands) return state.git ? UNPARSABLE : undefined;
@@ -1071,6 +1162,8 @@ function checkCommand(tokens, state) {
   const name = posix.basename(words[i]);
   const lower = name.toLowerCase();
   state.stepped = false;
+  // A pager of cat or less, or none, only changes how a git command that makes no commit shows its output.
+  if (pager && !(lower === "git" && !MOVES.has(gitInvocation(words.slice(i + 1)).subcommand?.toLowerCase()))) setsEnvironment = true;
   const moves = changeDirectory(tokens.slice(i), name, state);
   if (moves !== undefined) return moves;
   state.dropped = tokens.dropped.map((p) => p - i);
@@ -1079,7 +1172,7 @@ function checkCommand(tokens, state) {
   if (READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) state.passed = [state.passed, words.slice(i + 1).join(" ")].filter((x) => x !== undefined && x !== "").join("\n");
   if (
     setsVariable(name, tokens.slice(i + 1), tokens.dropped.map((p) => p - i - 1).filter((p) => p >= 0)) ||
-    (READS.has(lower) ? !readsOnly(lower, tokens.slice(i + 1), assigned) : (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))
+    (READS.has(lower) ? !readsOnly(lower, tokens.slice(i + 1), assigned) : !quietGit(tokens.slice(i), lower) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))
   ) {
     state.changed = true;
   }
@@ -1146,8 +1239,27 @@ function movedToProtected(chdirs, state) {
  */
 function changesNothing(tokens, name, assigned) {
   if ((HARMLESS.has(name) && !READS.has(name)) || readsOnly(name, tokens.slice(1), assigned)) return true;
-  if (name.toLowerCase() === "git") return HARMLESS_GIT.has(gitInvocation(tokens.slice(1).map((t) => t.word)).subcommand?.toLowerCase());
+  if (name.toLowerCase() === "git") {
+    const { subcommand, at } = gitInvocation(tokens.slice(1).map((t) => t.word));
+    if (subcommand?.toLowerCase() === "config") return readsOrSetsSafeKey(tokens.slice(at + 2));
+    return HARMLESS_GIT.has(subcommand?.toLowerCase());
+  }
+  if (name.toLowerCase() === "git-config") return readsOrSetsSafeKey(tokens.slice(1));
   return name.toLowerCase().startsWith("git-") && HARMLESS_GIT.has(name.slice(4).toLowerCase());
+}
+
+/** True if the command `tokens` is a `git config` that only reads or writes a safe key: the config files and keys it names don't count. */
+function quietGit(tokens, name) {
+  const lower = name.toLowerCase();
+  if (lower === "git-config") return readsOrSetsSafeKey(tokens.slice(1));
+  if (lower !== "git") return false;
+  const { subcommand, at } = gitInvocation(tokens.slice(1).map((t) => t.word));
+  return subcommand?.toLowerCase() === "config" && readsOrSetsSafeKey(tokens.slice(at + 2));
+}
+
+/** True if `git config`'s `args` only read, or write only a safe key. */
+function readsOrSetsSafeKey(args) {
+  return !writesConfig(args) || setsSafeConfigKey(args);
 }
 
 /** True if `dir` or its real path is in a protected path (PROTECTED_SEGMENT). */
@@ -1289,7 +1401,7 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   const end = subcommand === "update-index" ? -1 : args.indexOf("--");
   if ((subcommand === "add" || subcommand === "stage" || subcommand === "update-index") && chmods(end === -1 ? args : args.slice(0, end))) state.changed = true;
   // git puts the exec path first on the PATH its hooks run with.
-  const configures = options.some((o) => o.startsWith("-c") || o.startsWith("--config-env") || o.startsWith("--exec-path="));
+  const configures = options.some((o) => o.startsWith("-c") || o.startsWith("--config-env") || o.startsWith("--exec-path=")) && configuresGit(tokens.slice(1), invocation.at);
   // A word up to the subcommand that the hook can't read. A substitution is cut from its word, so a word that holds one
   // counts wherever it is.
   const unreadable = tokens.slice(1, invocation.at + 2).some((t) => t.dynamic || t.glob || t.param) || chdirs.some((c) => directoryOf(c, state.primary) === undefined);
@@ -1304,7 +1416,7 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   if (subcommand === "mv") return forbiddenPaths(args.filter((a) => !a.startsWith("-")));
   if (subcommand === "hash-object") return hashesCommit(args) ? HASH_OBJECT : undefined;
   if (subcommand === "commit-tree") return `\`git commit-tree\` is not allowed: it skips ${SKIPS}.`;
-  if (subcommand === "config" && writesConfig(argTokens)) state.changed = true;
+  if (subcommand === "config" && writesConfig(argTokens) && !setsSafeConfigKey(argTokens)) state.changed = true;
   if (MAKES_REPOSITORY.has(subcommand) && !(subcommand === "worktree" && args[0]?.toLowerCase() === "list")) state.repository = true;
   // A word up to the subcommand that can shift git's words (shifts) can hold the real subcommand and its options, so the
   // hook can't tell what runs or where.
