@@ -995,7 +995,8 @@ const KEEPS =
 const ENVIRONMENT = `setting, unsetting or clearing a variable other than ${KEEPS} is not allowed on a git command that makes commits or moves a branch: git and the hooks' sh and bun read others that can turn off ${HOOKS}.`;
 const HASH_OBJECT = `\`git hash-object -t\` with a type other than blob or tree is not allowed: it can make a commit that skips ${SKIPS}.`;
 const GIT_WRITE = `a redirection into .git/ is not allowed: it can move a branch without ${HOOKS}.`;
-const SAME_INPUT = `a git command that makes commits or moves a branch is not allowed after a command in the same input that can change what the hooks check or runs a command they don't check: one that writes git config; runs git with -c, --config-env, --exec-path, --git-dir, --work-tree or --bare, or with a variable, a substitution or a glob before its subcommand; runs git add or update-index with --chmod; sets, unsets or clears a variable other than ${KEEPS}; runs rg with --pre; or names .git, guard-git, a git config file or a script the hooks run: ${HOOKS} are checked before the input runs. Run that command on its own first.`;
+const SAME_INPUT = `a git command that makes commits or moves a branch is not allowed after a command in the same input that can change what the hooks check or runs a command they don't check: one that writes git config; runs git with -c, --config-env, --exec-path, --git-dir, --work-tree or --bare, or with a variable, a substitution or a glob before its subcommand; runs git add or update-index with --chmod; sets, unsets or clears a variable other than ${KEEPS}; runs rg with --pre; names .git, guard-git, a git config file or a script the hooks run, or a glob that can match one; writes a .gitignore; runs \`source\` or \`.\`; or runs from inside .git or guard-git: ${HOOKS} are checked before the input runs. Run that command on its own first.`;
+const SPLIT_ADD = " A word that is several words or none, such as an unquoted `$(...)`, keeps `git add` from being checked: quote it, or pass the names through `xargs git add`.";
 // A path in .git/.
 const IN_GIT_DIR = /(^|\/)\.git(\/|$)/i;
 // Words that name .git, guard-git or a file in it that the hook or the githooks load (guard-git.mjs, forbidden.mjs, log.mjs,
@@ -1010,7 +1011,7 @@ const GUARDED = ["guard-git", "scripts/repo-guard.mjs", "scripts/cli.mjs"];
 // Short options of `git commit` whose value is the rest of the word.
 const SHORT_VALUES = "mFcCtSu";
 const NO_HOOKS = `HEAD does not have guard-git/githooks/pre-commit and guard-git/githooks/reference-transaction as executable files, so ${HOOKS} would not run.`;
-const WHERE = `a git command that makes commits or moves a branch is not allowed where the hook can't tell which directory it runs in (after \`cd -\`, \`pushd\` or \`popd\`, a \`cd\` or \`git -C\` to a directory that doesn't exist yet or comes from a variable, a substitution or CDPATH, or a \`cd\` after it or in an input with a loop or a function): ${HOOKS} are checked in that directory's repository. Run the \`cd\` on its own first.`;
+const WHERE = `a git command that makes commits or moves a branch is not allowed where the hook can't tell which directory it runs in (after \`cd -\`, a \`pushd\` or \`popd\` the hook can't follow, a \`cd\` or \`git -C\` to a directory that doesn't exist yet or comes from a variable, a substitution or CDPATH, or a \`cd\` after it or in an input with a loop or a function): ${HOOKS} are checked in that directory's repository. Run the \`cd\` on its own first.`;
 const SHIFTS = `a git command is not allowed when a word up to its subcommand comes from a variable, a substitution or a glob that can be several words or none, or is the subcommand itself: the hook can't tell which subcommand and options run, or where. Write git's options and subcommand out, and quote a variable that is an option's value (\`git -C "$D" status\`).`;
 const NEW_REPO = `a git command that makes commits or moves a branch is not allowed after \`git init\`, \`git clone\`, \`git submodule\` or \`git worktree\` in the same input: ${HOOKS} are checked in the repositories that exist before the input runs. Run that command on its own first.`;
 const GIT_DIR = `\`git --git-dir\`, \`--work-tree\` and \`--bare\` are not allowed on a git command that makes commits or moves a branch: they can run it where ${HOOKS} don't run.`;
@@ -1121,6 +1122,13 @@ function hooksPathProblem(dir) {
   return undefined;
 }
 
+/** The message that the files in GUARDED differ from HEAD, naming the first few `paths` that do. */
+function differs(files, paths, asCommitted) {
+  const shown = paths.slice(0, 5).map((p) => escapeForLog(p));
+  const more = paths.length > shown.length ? ` and ${paths.length - shown.length} more` : "";
+  return `${files} differ from HEAD (${shown.join(", ")}${more}), ${asCommitted} Ask the user to run this command.`;
+}
+
 /**
  * Why the hooks may not run as HEAD has them in the worktree `dir`: HEAD lacks an executable pre-commit or
  * reference-transaction hook, or the files in GUARDED differ from HEAD there in content, type or executable bit, or git
@@ -1144,7 +1152,7 @@ function worktreeProblem(dir) {
   if (flags.stdout.split("\0").some((entry) => /^[a-zS] /.test(entry))) {
     return `${files} include a file that git is told not to check for changes (assume-unchanged or skip-worktree), ${asCommitted} Ask the user to run this command.`;
   }
-  const d = spawnSync("git", ["-c", "core.fsmonitor=false", "status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...GUARDED], {
+  const d = spawnSync("git", ["-c", "core.fsmonitor=false", "status", "--porcelain", "-z", "--ignored", "--untracked-files=all", "--", ...GUARDED], {
     cwd: dir,
     env: { ...GIT_ENV, GIT_NO_REPLACE_OBJECTS: "1" },
     encoding: "utf8",
@@ -1152,7 +1160,14 @@ function worktreeProblem(dir) {
   });
   if (d.error) return `could not compare ${files} with HEAD (${failure(d)}), ${asCommitted}`;
   if (d.status !== 0) return `could not compare ${files} with HEAD (${failure(d)}), ${asCommitted}`;
-  if (d.stdout !== "") return `${files} differ from HEAD, ${asCommitted} Ask the user to run this command.`;
+  // Each entry is "<XY> <path>", and a rename or copy is followed by its source.
+  const differing = [];
+  const listed = d.stdout.split("\0").filter((entry) => entry !== "");
+  for (let k = 0; k < listed.length; k++) {
+    differing.push(listed[k].slice(3));
+    if (/[RC]/.test(listed[k].slice(0, 2))) k++;
+  }
+  if (differing.length > 0) return differs(files, differing, asCommitted);
   // status trusts a file's cached size and times, which an edit can keep, so hash each file HEAD has and compare.
   // --no-filters runs no clean filter from .gitattributes; a file that only a filter makes equal counts as changed.
   const git = (args, input) =>
@@ -1167,12 +1182,16 @@ function worktreeProblem(dir) {
   for (const [path, mode] of modes) {
     const stat = lstatSync(posix.join(dir, path));
     const same = mode === "120000" ? stat.isSymbolicLink() : stat.isFile() && (mode === "100755" ? (stat.mode & 0o100) !== 0 : mode === "100644" && (stat.mode & 0o100) === 0);
-    if (!same) return `${files} differ from HEAD, ${asCommitted} Ask the user to run this command.`;
+    if (!same) return differs(files, [path], asCommitted);
   }
   const paths = entries.map((entry) => `${entry.slice(entry.indexOf("\t") + 1)}\n`).join("");
   const hashes = git(["hash-object", "--no-filters", "--stdin-paths"], paths);
   const ids = entries.map((entry) => `${entry.split("\t")[0].split(" ")[2]}\n`).join("");
-  if (hashes.stdout !== ids) return `${files} differ from HEAD, ${asCommitted} Ask the user to run this command.`;
+  if (hashes.stdout !== ids) {
+    const got = hashes.stdout.split("\n");
+    const path = entries.map((entry) => entry.slice(entry.indexOf("\t") + 1)).filter((_, k) => got[k] !== ids.split("\n")[k]);
+    return differs(files, path.length > 0 ? path : GUARDED, asCommitted);
+  }
   return undefined;
 }
 
@@ -1839,7 +1858,10 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   // A dropped word is any number of words, which these rules can't count.
   const gap = state.dropped.some((p) => p >= invocation.at + 2);
   const argTokens = [...resolved.extra.map((word) => ({ word })), ...tokens.slice(tokens.length - invocation.args.length)];
-  if ((gap || argTokens.some((t) => t.splits || t.spreads)) && ["add", "stage", "update-index", "mv", "hash-object", "config"].includes(subcommand)) state.changed = true;
+  if ((gap || argTokens.some((t) => t.splits || t.spreads)) && ["add", "stage", "update-index", "mv", "hash-object", "config"].includes(subcommand)) {
+    state.changed = true;
+    if (subcommand === "add" || subcommand === "stage") state.splitAdd = true;
+  }
   if (subcommand === "add" || subcommand === "stage") return checkAdd(args);
   if (subcommand === "update-index") return checkUpdateIndex(args);
   if (subcommand === "mv") return forbiddenPaths(args.filter((a) => !a.startsWith("-")));
@@ -1861,7 +1883,7 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   if (setsEnvironment) return ENVIRONMENT;
   if (options.some((o) => OTHER_REPOSITORY.has(o.split("=", 1)[0]))) return GIT_DIR;
   if (unreadable) return WHERE;
-  if (state.changed) return SAME_INPUT;
+  if (state.changed) return state.splitAdd ? SAME_INPUT + SPLIT_ADD : SAME_INPUT;
   if (state.repository) return NEW_REPO;
   return whereProblem(tokens, invocation.at, state, chdirs);
 }
@@ -1983,6 +2005,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
   const state = {
     git: /git/i.test(command) || tokens.some(mayBeGit) || buildsGit(command),
     changed: false,
+    splitAdd: false,
     // Where the shell can be: see changeDirectory and whereProblem.
     start,
     primary: start,
