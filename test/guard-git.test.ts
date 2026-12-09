@@ -471,12 +471,20 @@ describe("[GUARD-008] guard-git hook: shell syntax before a command, and words i
     'git commit $"--no-verify" -m x',
     "git add $'--force' x",
     "git config core.hooks$'P'ath /tmp && git commit -m x",
-    "git {commit,-n} -m x",
-    "git add x.{pdf,txt}",
-    "git add x.pd{f..f}",
     "git commit --no-verif? -m x",
     "git commit -[n] -m x",
     "git commit --no-v* -m x",
+    // zsh flag groups are unreadable outside a for list, quoted or not.
+    'git -C "${(A)a}" . --exec-path=/tmp/e commit -m x',
+    'git -C "${(s: :)a}" . commit -m x',
+    'git -C "${(f)a}" . commit -m x',
+    'git -C "${(z)a}" . commit -m x',
+    'git -C "${(=)a}" . commit -m x',
+    'git -C "${(0)X}" status',
+    'git --git-dir="${(0)X}" log',
+    'git -C "${(Z+n+)X}" status',
+    'git -C "${(P)n}" status',
+    'git -C "${(e)X}" status',
   ])("blocks %j as unreadable", (command) => {
     expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(UNPARSABLE));
   });
@@ -619,10 +627,6 @@ describe("[GUARD-008] guard-git hook: redirections with an fd, comments and word
   ])("allows %j", (command) => {
     // Kills keeping a brace open past its `}`, or failing closed on these forms.
     expect(spawnHook(command, { project })).toMatchObject(allowed);
-  });
-
-  it.each(["git {commit,-n} -m x", "git add x.pd{f..f}", "git add {a,b}", "git add x{a}{b,c}"])("still blocks %j as unreadable", (command) => {
-    expect(spawnHook(command, { project })).toMatchObject(blocked(UNPARSABLE));
   });
 
   it.each<[string, string]>([
@@ -1741,11 +1745,6 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     "git $(echo commit) -n -m x",
     "git -C $D status",
     'git -C "$a[@]" . --exec-path=/tmp/e commit -m x', // zsh: an empty array gives `-C . --exec-path=… commit`
-    'git -C "${(A)a}" . --exec-path=/tmp/e commit -m x', // zsh flags that split or spread in double quotes
-    'git -C "${(s: :)a}" . commit -m x',
-    'git -C "${(f)a}" . commit -m x',
-    'git -C "${(z)a}" . commit -m x',
-    'git -C "${(=)a}" . commit -m x',
     // A quoted `@` expansion can be several words or none, so `-C . commit` or `--git-dir=.git reset log`.
     'git -C "${a[@]}" . commit --no-verify -m x',
     'git -C "$@" . commit --no-verify -m x',
@@ -1755,11 +1754,6 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     'git "$é" commit -m x', // zsh reads a non-ASCII name
     'git -C "${a[@]@Q}" . commit -m x',
     // zsh's flags are open-ended, so any flag group, a zip or a nested expansion can be several words.
-    'git -C "${(0)X}" status',
-    'git --git-dir="${(0)X}" log',
-    'git -C "${(Z+n+)X}" status',
-    'git -C "${(P)n}" status',
-    'git -C "${(e)X}" status',
     'git -C "${a:^b}" status',
     'git -C "${a:^^b}" status',
     'git -C "${${X}}" status',
@@ -2320,6 +2314,97 @@ describe("[GUARD-004] [GUARD-005] [GUARD-007] [GUARD-008] [GUARD-009] guard-git 
   });
 });
 
+describe("[GUARD-005] guard-git hook: globs that can't name a protected file", () => {
+  const project = hooked();
+
+  it.each([
+    "git add packages/ruleset/*; git commit -m x",
+    "git add packages/*/src; git commit -m x",
+    "git add -- *; git commit -m x",
+    "rm -rf dist/*; git commit -m x",
+    "mv tmp/* docs/; git add docs; git commit -m x",
+    "prettier --write src/*; git add -A; git commit -m x",
+    "for d in packages/*; do echo $d; done; git commit -m x",
+    "bun test packages/*; git commit -m x",
+    "echo *; git commit -m x",
+    "rm -rf dist/*/x[0-9]; git commit -m x",
+    "rm -rf Packages/*; git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    "rm -rf *; git commit -m x",
+    "rm -rf ./*; git commit -m x",
+    "rm -rf ../*; git commit -m x",
+    "rm -rf dist/../*; git commit -m x",
+    "rm -rf ~/.git*; git commit -m x",
+    "rm -rf /x/.git*; git commit -m x",
+    "rm -rf scripts/*; git commit -m x",
+    "rm -rf guard-git/*; git commit -m x",
+    "rm -rf GUARD-GIT/*; git commit -m x",
+    "rm -rf .git/*; git commit -m x",
+    "rm -rf */log.mjs; git commit -m x",
+    "rm -rf *//cli.mjs; git commit -m x",
+    "chmod -x */*hooks/pre-*; git commit -m x",
+    "chmod -x ./*/*hooks/pre-*; git commit -m x",
+    "git checkout -- *; git commit -m x",
+  ])("blocks %j: a glob that can match a protected name", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject({ status: 2 });
+  });
+});
+
+describe("[GUARD-008] guard-git hook: brace expansion of literal text and zsh list items", () => {
+  const project = hooked();
+
+  it.each([
+    "git add src/{a,b}.ts",
+    "git add {a,b}",
+    "git add x{a}{b,c}",
+    "git add packages/ruleset/src/{a,b}.ts && git commit -m x",
+    "git diff -- packages/{ruleset,character}",
+    "for i in {1..3}; do echo $i; done; git commit -m x",
+    "for c in {a..c}; do echo $c; done; git commit -m x",
+    "git add src/{a,b}/{c,d}.ts src/x{,.bak}",
+    "git add f{01..03}.txt f{1..9..4}.txt",
+    "for k v in ${(kv)assoc}; do echo $k; done; git commit -m x",
+    "for f in ${=files}; do echo $f; done; git commit -m x",
+    "for f in $=files ${~glob} ${^arr}; do echo $f; done; git commit -m x",
+    "for x in a; do for f in ${(@k)m}; do echo $f; done; done; git commit -m x",
+    "select f in ${=files}; do echo $f; done; git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    ["git add x.{pdf,txt}", "x.pdf"],
+    ["git add x.pd{f..f}", "x.pdf"],
+    ["git {commit,-n} -m x", "--no-verify"],
+    ["git add src/{a,b}.ts raw/{x,y}", "raw/x"],
+    ["git add f{01..03}.{txt,pdf}", "f01.pdf"],
+    ["git add {a..c}.pdf", "a.pdf"],
+    ["git add x{a}.{b,pdf}", "x{a}.pdf"],
+  ])("blocks %j: its expansion holds %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject({ status: 2 });
+  });
+
+  it.each([
+    "git commit{,} -n -m x",
+    "git commit --no-{verify,x} -m x",
+    "git add {a,$b}",
+    "git add {a,'b'}",
+    "git add {a..b..}",
+    "{gi,commi}t -n -m x",
+    "g{i,}t commit -n -m x",
+    "for ${=f} in a; do :; done; git commit -m x",
+    "for f in a; do ${=f} commit; done; git commit -m x",
+    "echo ${(e)x}; git commit -m x",
+    "git add ${=files}",
+  ])("blocks %j as unreadable or by its expansion", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject({ status: 2 });
+  });
+});
+
 describe("[GUARD-005] guard-git hook: git config reads, safe keys, editors and pagers", () => {
   const project = hooked();
 
@@ -2442,6 +2527,86 @@ describe("[GUARD-005] guard-git hook: git config options after the first name", 
     expect(spawnHook(command, { project })).toMatchObject(allowed);
   });
 });
+
+describe("[GUARD-005] guard-git hook: a glob in a loop's list", () => {
+  const project = hooked();
+
+  it.each([
+    "count=0; for f in *; do count=$((count+1)); done; git commit -m x",
+    "for f in *; do echo $f; done; git commit -m x",
+    "for d in */; do ls $d; done; git commit -m x",
+    "for f in *; do :; done; git commit -m x",
+    "select f in *; do echo $f; break; done; git commit -m x",
+    "for f in *; do echo $f >&2; done; git commit -m x",
+    "for f in *; do echo $f > /dev/null; done; git commit -m x",
+    "for f in *; do grep x < $f; done; git commit -m x",
+    "npm test >> log.txt 2>&1; git commit -m x",
+    "for f (*) { echo $f }; git commit -m x",
+    "foreach f (*) echo $f; end; git commit -m x",
+    "for f in *; do case $f in *.md) echo $f;; esac; done; git commit -m x",
+    "for f in *; do printf '%s\\n' \"$f\"; done; git commit -m x",
+    "for f in */; do du -sh $f; done; git commit -m x",
+    "for f in *; do echo $f; done; for g in *; do echo $g; done; git commit -m x",
+    "! for f in *; do echo $f; done; git status",
+    "! for f in *; do echo $f; done; git commit -m x",
+    "for f in *; do echo $f; done; end; git status",
+    "for f in *; do echo $f; done; bun test && git commit -m x",
+    "for f (*) { echo $f }; bun test && git commit -m x",
+    "foreach f (*) echo $f; end; bun test && git commit -m x",
+    "for f in *; do echo $f; done; rm -rf $foo; git commit -m x",
+  ])("allows %j", (command) => {
+    // Kills counting a glob among a loop's values as a word that names the hooks.
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each(["for f in *; do rm -rf $f; done; git commit -m x", 'for f in *; do rm -rf "$f"; done; git commit -m x', "for f in *; do mv $f x; done; git commit -m x", "for f in *; do chmod -x $f; done; git commit -m x",
+    "for f in scripts/*.mjs; do grep -v foo $f > $f; done; git commit -am x",
+    "for f in scripts/*.mjs; do jq . $f > $f; done; git commit -am x",
+    "for f in scripts/*.mjs; do cat $f > $f; done; git commit -am x",
+    "for f in scripts/*.mjs; do > $f; done; git commit -am x",
+    "for f in */*; do echo hi > $f; done; git commit -m x",
+    'for f in */*/*; do : > "$f"; done; git commit -m x',
+    "for f in */*; do echo x >> $f; done; git commit -m x",
+    "for f in */*; do x=$f; done; echo > $x; git commit -m x",
+    "for f (*) { rm -rf $f }; git commit -m x",
+    "foreach f (*) rm -rf $f; end; git commit -m x",
+    "for f in *; do for g in a; do echo $g; done; rm -rf $f; done; git commit -m x",
+    "for f in *; do printf -v x %s $f; rm -rf $f; done; git commit -m x",
+    "for f in *; do echo $f; done; for g in *; do rm -rf $g; done; git commit -m x",
+    "for f (*) { for g in a; do echo $g; done; rm -rf $f }; git commit -m x",
+    "for f in */*; do echo $f; done; rm -rf $f; git commit -m x",
+    "for f in *; do true; done; chmod -x $f; git commit -m x",
+    "for f in *; do true; done; echo x > ${f}; git commit -m x",
+    'for f (*) { echo "}"; rm $f }; git commit -m x',
+    "for f (*) { echo '}'; rm $f }; git commit -m x",
+  ])("blocks %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
+  });
+});
+describe("[GUARD-008] guard-git hook: brace expansions with a glob and long ranges", () => {
+  const project = hooked();
+
+  it.each([
+    "git add src/{a,b}/*.ts && git commit -m x",
+    "for i in {1..300}; do echo $i; done; git commit -m x",
+    "git add f{1..300}.ts && git commit -m x",
+    "echo {1..1000}; git commit -m x",
+    "git add {a,b}* && git commit -m x",
+    "git add {1..300}{1..300} && git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    "git add -f {a,b}/*.ts && git commit -m x",
+    "rm -rf {a,guard-git}/*; git commit -m x",
+    "git {commit,-n}* -m x",
+    "git {commit,-n} -m x",
+  ])("blocks %j", (command) => {
+    expect(spawnHook(command, { project })).not.toMatchObject(allowed);
+  });
+});
+
 
 describe("[GUARD-005] guard-git hook: -c with a safe config key", () => {
   it.each([

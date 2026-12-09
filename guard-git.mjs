@@ -50,7 +50,7 @@ const spreadsAt = (text) => !ONE_WORD.test(text) && /^\$(\P{ASCII}|[\w@*#?$!{-])
  * command (`;`, `&&`, `||`, `|`, `&`, a newline), `(` and `)` for a subshell or a command substitution (`$(`, a
  * backtick, a process substitution `<(` or `>(`; a bare `(`, which is not a substitution, has `subshell: true`), and `>`
  * for a redirection (`>`, `>>`, `>&`, `>|`, `<`, `<&`, `<<<`, `&>`; `{ input: true }` when it only reads), whose target is the
- * next word. A word has `glob: true` when it holds an unquoted `*`, `?` or `[…]`, `expands: true` when it starts
+ * next word. A word has `quoted: true` when it holds a quote or a backslash, `glob: true` when it holds an unquoted `*`, `?` or `[…]`, `expands: true` when it starts
  * with an unquoted zsh `=cmd`, `~name` or `~[…]`, and `splits: true` when it holds an unquoted parameter expansion or
  * substitution, which word splitting can make several words or none. A word has `param: true` when it holds a `$` that
  * can start an expansion: any `$` unquoted, in double quotes or in an unquoted heredoc's body, other than one before
@@ -88,6 +88,9 @@ export function tokenize(text, heredoc = false) {
   // An unquoted `{` in the current word, and whether a `,` or `..` followed it.
   let brace = false;
   let list = false;
+  // Whether a brace list closed in the word (expandBraces), and whether it holds a zsh form that splits, globs or spreads its value (`${=x}`, `${(kv)x}`), which only a `for` list reads (inForList).
+  let listed = false;
+  let zsh = false;
   // Whether the current word has an unquoted glob (`*`, `?`, or `[` closed by `]`), an unquoted `[`, and an unquoted
   // `=` or `~` at its start that zsh expands (`=cmd`, `~name`, `~[…]`; `~/` only names the home directory).
   let glob = false;
@@ -142,26 +145,46 @@ export function tokenize(text, heredoc = false) {
   };
   const expansion = (at) => {
     const next = text[at + 1] ?? "";
-    // A `$` before a line continuation, zsh's `$=`, `$~`, `$^`, `${=…}`, `${~…}` and `${^…}`, quoted or not, and a zsh
-    // `$[…]` that holds a `'` (no quote there) or doesn't close, are not read.
-    if ((next === "\\" && text[at + 2] === "\n") || (next === "[" && brackets(text.slice(at + 2), 1) !== 0) || /[~=^]/.test(next) || (next === "{" && /[~=^]/.test(text[at + 2] ?? ""))) unparsable = true;
+    // A `$` before a line continuation, and a zsh `$[…]` that holds a `'` (no quote there) or doesn't close, are not read.
+    // zsh's `$=`, `$~`, `$^`, `${=…}`, `${~…}`, `${^…}` and `${(flags)…}`, quoted or not, are read only in a `for` list (inForList).
+    if (/[~=^]/.test(next) || (next === "{" && /[~=^(]/.test(text[at + 2] ?? ""))) zsh = true;
+    if ((next === "\\" && text[at + 2] === "\n") || (next === "[" && brackets(text.slice(at + 2), 1) !== 0)) unparsable = true;
     // Any other `$` can start an expansion, unless whitespace, a closing `"` or the end follows it.
     if (next === "" || /\s/.test(next) || (quoted === '"' && next === '"')) return;
     param = true;
     if (spreadsAt(text.slice(at))) spreads = true;
   };
+  // Whether the word being read is an item of a `for` or `select` list, after its `in`: a value, not a name or a command.
+  const inForList = () => {
+    let start = tokens.length;
+    while (start > 0 && tokens[start - 1].word !== undefined) start--;
+    const words = tokens.slice(start).map((t) => t.word);
+    let k = 0;
+    while (k < words.length && RESERVED.has(words[k]) && words[k] !== "coproc") k++;
+    return (words[k] === "for" || words[k] === "select") && words.indexOf("in", k + 1) !== -1;
+  };
   const end = () => {
-    const flags = { ...(glob && { glob }), ...(expands && { expands }), ...(splits && { splits }), ...(param && { param }), ...(spreads && { spreads }) };
+    const flags = { ...(!plain && { quoted: true }), ...(glob && { glob }), ...(expands && { expands }), ...(splits && { splits }), ...(param && { param }), ...(spreads && { spreads }) };
     // A case pattern's `)` in a substitution or backtick would close it here, and the rest would be read as its word (see
     // the end of tokenize).
     if (word === "case" && !literal && stack.some((s) => !s.subshell)) cases.push(tokens.length);
-    if (word !== "" || literal) tokens.push({ word, lit: lits, ...(tail && { tail }), ...(gitSub && { gitSub }), ...(nameOpen && { nameOpen }), ...flags });
+    // A brace list of plain literal text is the words it expands to; any other, and one that builds git out of parts that
+    // don't hold it, is not read.
+    let words = [word];
+    if (listed) {
+      const expanded = !heredoc && plain && !expands && !splits && !param ? expandBraces(word) : undefined;
+      if (expanded === undefined || (!/git/i.test(word) && expanded.some((w) => /git/i.test(w)))) unparsable = true;
+      else words = expanded.filter((w) => w !== "");
+    }
+    if (zsh && !inForList()) unparsable = true;
+    if (listed && words.length > 0) for (const w of words) tokens.push({ word: w, lit: w, ...flags });
+    else if (word !== "" || literal) tokens.push({ word, lit: lits, ...(tail && { tail }), ...(gitSub && { gitSub }), ...(nameOpen && { nameOpen }), ...flags });
     else if (inWord) tokens.push({ word, empty: true, ...(gitSub && { gitSub }) });
     word = lits = "";
     tail = gitSub = eq = nameOpen = false;
     inWord = literal = false;
     plain = true;
-    brace = list = glob = bracket = expands = splits = param = spreads = false;
+    brace = list = listed = zsh = glob = bracket = expands = splits = param = spreads = false;
   };
   const op = (value, extra) => {
     end();
@@ -182,12 +205,12 @@ export function tokenize(text, heredoc = false) {
       stack.push({ close, quoted, subshell, arith, pending });
     } else {
       // A substitution sits in its word, which goes on after it.
-      stack.push({ close, quoted, subshell, arith, pending, at: pos, mark: tokens.length, word, lits, tail, gitSub, eq, nameOpen, literal, brace, list, glob, bracket, expands, splits, param, spreads });
+      stack.push({ close, quoted, subshell, arith, pending, at: pos, mark: tokens.length, word, lits, tail, gitSub, eq, nameOpen, literal, brace, list, listed, zsh, glob, bracket, expands, splits, param, spreads });
       word = lits = "";
       tail = gitSub = eq = nameOpen = false;
       inWord = literal = false;
       plain = true;
-      brace = list = glob = bracket = expands = splits = param = spreads = false;
+      brace = list = listed = zsh = glob = bracket = expands = splits = param = spreads = false;
     }
     quoted = false;
     tokens.push({ op: "(", ...(subshell && { subshell }), ...(arith && { arith }) });
@@ -207,7 +230,7 @@ export function tokenize(text, heredoc = false) {
     quoted = outer.quoted;
     tokens.push({ op: ")" });
     if (!outer.subshell) {
-      ({ word, lits, tail, gitSub, eq, nameOpen, literal, brace, list, glob, bracket, expands, splits, param, spreads } = outer);
+      ({ word, lits, tail, gitSub, eq, nameOpen, literal, brace, list, listed, zsh, glob, bracket, expands, splits, param, spreads } = outer);
       tail = true;
       if (!eq) nameOpen = true;
       // A word of the substitution that mentions git, other than as a command's name, can be part of a git name.
@@ -354,9 +377,11 @@ export function tokenize(text, heredoc = false) {
     } else if (c === "$" && text[i + 1] === "{") {
       // A parameter expansion is read whole, and only when nothing in it changes how the word splits.
       const close = text.indexOf("}", i + 2);
-      if (close === -1 || /[\s'"`$\\{();&|<>]/.test(text.slice(i + 2, close))) unparsable = true;
-      // zsh's `${~…}`, `${=…}` and `${^…}` turn on globbing, word splitting or brace-style expansion of the value.
-      else if (/[~=^]/.test(text[i + 2])) unparsable = true;
+      const body = close === -1 ? "" : text.slice(i + 2, close);
+      // zsh's `${~…}`, `${=…}` and `${^…}` turn on globbing, word splitting or brace-style expansion of the value, and
+      // `${(flags)…}` changes it (`e` evaluates it): a `for` list reads them (inForList).
+      const flagged = /^\([A-Za-df-z@%:,.]*\)/.exec(body)?.[0] ?? "";
+      if (close === -1 || /[\s'"`$\\{();&|<>]/.test(body.slice(flagged.length))) unparsable = true;
       const stop = close === -1 ? text.length - 1 : close;
       expansion(i);
       skip(i);
@@ -370,13 +395,13 @@ export function tokenize(text, heredoc = false) {
       }
       if (c === "$" && (text[i + 1] === "'" || text[i + 1] === '"')) unparsable = true;
       // zsh's `$~name`, `$=name` and `$^name`.
-      else if (c === "$" && /[~=^]/.test(text[i + 1] ?? "")) unparsable = true;
+      else if (c === "$" && /[~=^]/.test(text[i + 1] ?? "")) splits = zsh = true;
       else if (c === "$" && /[\w@*#?!$-]|\P{ASCII}/u.test(text[i + 1] ?? "")) splits = true;
       else if ((c === "=" || c === "~") && !inWord && /^[\w[]/.test(text[i + 1] ?? "")) expands = true;
       else if (c === "{") brace = true;
       else if (brace && (c === "," || (c === "." && text[i + 1] === "."))) list = true;
       else if (c === "}") {
-        if (list) unparsable = true;
+        if (list) listed = true;
         brace = list = false;
       } else if ("*?[".includes(c) && word.startsWith("-")) unparsable = true;
       if (c === "*" || c === "?" || (c === "]" && bracket)) glob = true;
@@ -500,6 +525,8 @@ const KEEPS_HOOKS = /^(GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|GIT_EDITOR|GIT_S
 const DECLARES = new Set(["export", "declare", "typeset", "readonly", "local", "integer", "float", "private", "unset"]);
 // Loops that set the variable their first word names (`for ((…))` is read as arithmetic).
 const LOOPS = new Set(["for", "select", "foreach"]);
+// The words that close a loop or a compound command, which run nothing.
+const LOOP_ENDS = new Set(["done", "end", "fi", "esac", "}", "break", "continue"]);
 // A name that starts with a lowercase letter or `_` and has no subscript is a shell variable, not one of the environment that
 // git, the hooks' sh and bun read (those are uppercase), unless zsh ties it to an uppercase one (`path` is `PATH`).
 const PLAIN_NAME = /^[a-z_][A-Za-z0-9_]*$/;
@@ -1076,10 +1103,29 @@ function globMatches(segment, name) {
   return match(0, 0);
 }
 
-/** True if `token` names .git, guard-git, a git config file or a script the hooks run, or is a glob that can match one. */
-function namesHooks(token) {
+// The directories that hold a protected file: the top level's .git and guard-git, githooks inside guard-git, and scripts.
+const HOOK_DIRECTORIES = [".git", "guard-git", "githooks", "scripts"];
+
+/**
+ * True if the directory `prefix` (the segments before a glob's segment, in a word that is `absolute` or not) can hold a
+ * protected file: it is empty or only `.`, holds a `..`, starts with `~` or is absolute (the hook doesn't resolve them),
+ * or its first directory can match one of HOOK_DIRECTORIES.
+ */
+function prefixHoldsHooks(prefix, absolute) {
+  if (absolute || prefix.some((s) => s === ".." || s.startsWith("~"))) return true;
+  const first = prefix.find((s) => s !== "." && s !== "");
+  return first === undefined || HOOK_DIRECTORIES.some((name) => globMatches(first, name));
+}
+
+/**
+ * True if `token` names .git, guard-git, a git config file or a script the hooks run, or is a glob (counted when
+ * `globs`) with a segment that can match one, in a directory that can hold it (prefixHoldsHooks).
+ */
+function namesHooks(token, globs = true) {
   if (NAMES_HOOKS.some((name) => name.test(token.word))) return true;
-  return token.glob === true && token.word.split("/").some((segment) => HOOK_NAMES.some((name) => globMatches(segment, name)));
+  if (!globs || token.glob !== true) return false;
+  const segments = token.word.split("/");
+  return segments.some((segment, k) => /[*?[]/.test(segment) && HOOK_NAMES.some((name) => globMatches(segment, name)) && prefixHoldsHooks(segments.slice(0, k), token.word.startsWith("/")));
 }
 
 /** True if `token` contains git, is a zsh `=` or `~` expansion, or is a glob whose base name can match git or `git-<sub>`. */
@@ -1170,9 +1216,15 @@ function checkCommand(tokens, state) {
   const blocked = checkGit(tokens.slice(i), lower, setsEnvironment, state, chdirs);
   if (blocked !== undefined) return blocked;
   if (READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) state.passed = [state.passed, words.slice(i + 1).join(" ")].filter((x) => x !== undefined && x !== "").join("\n");
+  // The words after a loop's `in` are values: a glob there counts only if a later command may write (the loop's body).
+  const listAt = LOOPS.has(lower) ? words.findIndex((w, k) => k > i + 1 && w === "in") : -1;
+  const inList = (k) => listAt !== -1 && k > listAt;
+  const nothing = changesNothing(tokens.slice(i), lower, assigned);
+  if (globsInLoop(state, words) && !nothing && !tokens.arithmetic && !LOOP_ENDS.has(words[i])) state.changed = true;
+  if (listAt !== -1 && tokens.some((t, k) => inList(k) && namesHooks(t))) markGlobList(state);
   if (
     setsVariable(name, tokens.slice(i + 1), tokens.dropped.map((p) => p - i - 1).filter((p) => p >= 0)) ||
-    (READS.has(lower) ? !readsOnly(lower, tokens.slice(i + 1), assigned) : !quietGit(tokens.slice(i), lower) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some(namesHooks))
+    (READS.has(lower) ? !readsOnly(lower, tokens.slice(i + 1), assigned) : !quietGit(tokens.slice(i), lower) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some((token, k) => namesHooks(token, !nothing && !inList(k))))
   ) {
     state.changed = true;
   }
@@ -1233,11 +1285,72 @@ function movedToProtected(chdirs, state) {
   });
 }
 
+// Words that change nothing themselves: the words of a loop's header and a case, and the command du.
+const QUIET_WORDS = new Set(["case", "esac", "for", "select", "foreach", "du"]);
+
+/** True if a loop whose list holds a glob is open: a later command in it that may write counts the glob. */
+function globsInLoop(state, words) {
+  return state.loops.some((l) => l.glob && (l.after === undefined || l.after.some((v) => words.some((w) => readsVariable(w, v)))));
+}
+
+/** True if the word `w` reads the variable `name`: `$name` or `${name…}`. */
+function readsVariable(w, name) {
+  for (const prefix of ["$", "${"]) {
+    for (let at = w.indexOf(prefix + name); at !== -1; at = w.indexOf(prefix + name, at + 1)) {
+      if (!/\w/.test(w[at + prefix.length + name.length] ?? "") ) return true;
+    }
+  }
+  return false;
+}
+
+/** The innermost loop's list holds a glob (a loop that isn't tracked, such as one after `time`, gets an entry of its own). */
+function markGlobList(state) {
+  if (state.loops.length === 0) state.loops.push({ glob: true, vars: [] });
+  else if (state.loops.at(-1).after !== undefined) state.loops.push({ glob: true, vars: [] });
+  else state.loops.at(-1).glob = true;
+}
+
+/**
+ * Opens the loop that the command `tokens` starts, and returns what to run after the command: closing the loop at its
+ * `done` or `end`, or at the `}` that ends the `{ … }` body of a zsh loop.
+ */
+function trackLoops(tokens, state) {
+  const words = tokens.map((t) => t.word);
+  const first = words.find((w) => !ASSIGNMENT.test(w) && !["do", "then", "else", "{", "time"].includes(w));
+  if (LOOPS.has(first) || first === "while" || first === "until") state.loops.push({ glob: false, vars: LOOPS.has(first) ? words.slice(words.indexOf(first) + 1).filter((w) => /^[A-Za-z_]\w*$/.test(w)).slice(0, 1) : [] });
+  // A variable set in a loop over a glob can hold a value the glob made, used after the loop.
+  const lead = words.find((w) => !["do", "then", "else", "{", "time"].includes(w));
+  if (lead !== undefined && ASSIGNMENT.test(lead)) for (const l of state.loops) if (l.glob) l.assigned = true;
+  return () => {
+    const loop = state.loops.at(-1);
+    if (loop === undefined) return;
+    if (words[0] === "done" || words[0] === "end") closeLoop(state);
+    else if (loop.fresh === true && words[0] === "{") {
+      loop.fresh = false;
+      loop.braces = 0;
+    }
+    if (loop.braces !== undefined && state.loops.at(-1) === loop) {
+      loop.braces += tokens.filter((t) => t.word === "{" && t.quoted !== true).length - tokens.filter((t) => t.word === "}" && t.quoted !== true).length;
+      if (loop.braces <= 0) closeLoop(state);
+    }
+  };
+}
+
+/** Closes the innermost loop still open (one that leaves its glob after it isn't); one over a glob that set a variable leaves its glob for the rest of the input. */
+function closeLoop(state) {
+  const at = state.loops.findLastIndex((l) => l.after === undefined);
+  if (at === -1) return;
+  const [loop] = state.loops.splice(at, 1);
+  if (loop.glob && loop.assigned === true) state.loops.unshift({ glob: true });
+  else if (loop.glob && loop.vars.length > 0) state.loops.unshift({ glob: true, after: loop.vars });
+}
+
 /**
  * True if the command `tokens`, whose base name is `name`, only reads or moves the shell (HARMLESS, HARMLESS_GIT): a
  * READS command only when readsOnly, with `assigned` saying whether anything is set or unset before it.
  */
 function changesNothing(tokens, name, assigned) {
+  if (QUIET_WORDS.has(name) || (name === "printf" && !tokens.some((t) => t.word === "-v"))) return true;
   if ((HARMLESS.has(name) && !READS.has(name)) || readsOnly(name, tokens.slice(1), assigned)) return true;
   if (name.toLowerCase() === "git") {
     const { subcommand, at } = gitInvocation(tokens.slice(1).map((t) => t.word));
@@ -1463,6 +1576,44 @@ function decodeAnsiC(body) {
   });
 }
 
+/**
+ * The words of `n..m` or `a..z` sequences in `word` as comma lists (`{1..3}` is `{1,2,3}`; a zero-padded end pads, a step
+ * is the third part), or undefined when one doesn't read or has a cap or more items.
+ */
+function sequences(word, cap) {
+  let bad = false;
+  const text = word.replace(/\{(-?\d+|[A-Za-z])\.\.(-?\d+|[A-Za-z])(?:\.\.(-?\d+))?\}/g, (m, a, b, s) => {
+    const numeric = /\d/.test(a);
+    if (numeric !== /\d/.test(b)) {
+      bad = true;
+      return m;
+    }
+    const from = numeric ? Number(a) : a.charCodeAt(0);
+    const to = numeric ? Number(b) : b.charCodeAt(0);
+    const step = Math.abs(Number(s ?? 1)) || 1;
+    if (Math.abs(to - from) / step >= cap) {
+      // A numeric sequence only makes numbers, so its first stands for it; a letter one is never this long.
+      if (!numeric) bad = true;
+      return numeric ? String(from) : m;
+    }
+    const width = numeric && (/^-?0\d/.test(a) || /^-?0\d/.test(b)) ? Math.max(a.length, b.length) : 0;
+    const items = [];
+    for (let n = from; from <= to ? n <= to : n >= to; n += from <= to ? step : -step) {
+      items.push(numeric ? (n < 0 ? "-" : "") + String(Math.abs(n)).padStart(n < 0 ? Math.max(width - 1, 0) : width, "0") : String.fromCharCode(n));
+    }
+    return items.length === 1 ? items[0] : `{${items.join(",")}}`;
+  });
+  return bad || /\{[^{},]*\.\.[^{},]*\}/.test(text) ? undefined : text;
+}
+
+/** The words `word` of plain literal text expands to by brace expansion, or undefined when it can't be read or has `cap` or more. */
+function expandBraces(word, cap = 256) {
+  const text = sequences(word, cap);
+  if (text === undefined) return undefined;
+  const out = braces(text, cap);
+  return out.length >= cap ? undefined : out;
+}
+
 /** The words `word` expands to by brace expansion (`g{i,}t` is `git` and `gt`), up to a cap. */
 function braces(word, cap = 256) {
   const out = [];
@@ -1526,6 +1677,8 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     moved: false,
     repository: false,
     cdpath: /cdpath/i.test(command),
+    // The loops the command is in, innermost last; one whose list holds a glob has glob set (GUARD-005).
+    loops: [],
     // A loop or a function can run a cd after a git command.
     repeats: tokens.some((t, k) => REPEATS.has(t.word) || (t.op === "(" && t.subshell === true && tokens[k - 1]?.word !== undefined)),
   };
@@ -1540,9 +1693,14 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     // Where the dropped words were, those that mention git, and the text of the heredocs and the pipe that feed the command.
     tokens.dropped = c.dropped ?? [];
     tokens.droppedGit = c.droppedGit ?? [];
+    tokens.arithmetic = outer.some((o) => o.arith);
     tokens.input = [...c.inputs, carry?.text].filter((x) => x !== undefined && x !== "").join("\n");
     groups = Math.max(0, groups + c.tokens.filter((t) => t.word === "{").length - c.tokens.filter((t) => t.word === "}").length);
+    // A write after a glob in a loop's list may write what the glob names.
+    if (globsInLoop(state, writes.map((t) => t.word)) && writes.some((t) => t.word !== "/dev/null" && !/^[0-9-]+$/.test(t.word))) state.changed = true;
+    const loop = trackLoops(tokens, state);
     const blocked = checkCommand(tokens, state);
+    loop();
     if (blocked !== undefined) return blocked;
     return writes.some((t) => IN_GIT_DIR.test(t.word)) ? GIT_WRITE : undefined;
   };
@@ -1555,7 +1713,8 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
   // made at: it lasts until a `;` ends that stage (GUARD-008).
   let carry;
   let groups = 0;
-  for (const t of [...tokens, { op: ";" }]) {
+  const all = [...tokens, { op: ";" }];
+  for (const [idx, t] of all.entries()) {
     if (t.unparsable) return state.git ? UNPARSABLE : undefined;
     if (t.word !== undefined) {
       if (HOOKS_PATH.test(t.word)) return MENTIONS_HOOKS_PATH;
@@ -1563,7 +1722,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
       // ends, since an operator can be a word of its own; a word of a substitution in it counts alone.
       if (outer.at(-1)?.arith === true) outer.at(-1).words.push(t.word);
       else if (outer.some((o) => o.arith) && ARITH_ASSIGNS.test(t.word)) state.changed = true;
-      if ((t.param || outer.some((o) => o.arith)) && EXPANSION_ASSIGNS.test(t.word)) state.changed = true;
+      if ((t.param || outer.some((o) => o.arith)) && EXPANSION_ASSIGNS.test(t.word.replaceAll("${=", "${"))) state.changed = true; // `${=x}` splits x, it assigns nothing
       if (target !== undefined) {
         current.targets.push({ ...t, input: target.input === true });
         if (target.here) current.inputs.push(t.word);
@@ -1585,14 +1744,27 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
       continue;
     }
     if (t.op === "(") {
+      // zsh's `for f (…) body`: the words in the parentheses are the loop's list.
+      const list = !t.arith && target === undefined && current.tokens.length > 0 && LOOPS.has(current.tokens[0].word) && !current.tokens.some((x) => x.word === "in");
       if (t.subshell) {
         // The words before a subshell are a command of their own.
         const blocked = finish(current);
         if (blocked !== undefined) return blocked;
         current = { tokens: [], targets: [], inputs: [] };
       }
-      if (!t.subshell && target === undefined && !t.body) (current.dynamic ??= []).push(current.tokens.length);
-      outer.push({ current, subshell: t.subshell === true, arith: t.arith === true, target, words: [] });
+      const mark = !t.subshell && target === undefined && !t.body && !list ? current.tokens.length : undefined;
+      if (mark !== undefined) (current.dynamic ??= []).push(mark);
+      outer.push({ current, subshell: t.subshell === true, arith: t.arith === true, target, words: [], at: idx, mark, list });
+      current = { tokens: [], targets: [], inputs: [] };
+      target = undefined;
+      continue;
+    }
+    // The list of a zsh loop is values: a glob in it counts only if the body, which starts a command of its own, may write.
+    if (t.op === ")" && outer.at(-1)?.list === true) {
+      if (current.tokens.some((x) => namesHooks(x))) markGlobList(state);
+      const loop = state.loops.at(-1);
+      if (loop !== undefined) loop.fresh = true;
+      outer.pop();
       current = { tokens: [], targets: [], inputs: [] };
       target = undefined;
       continue;
