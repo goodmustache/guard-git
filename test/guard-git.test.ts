@@ -1703,6 +1703,60 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     },
   );
 
+  it.each([
+    'cd "$(git rev-parse --show-toplevel)" && git commit -m x',
+    'cd -P "$(git rev-parse --show-toplevel)" && git commit -m x',
+    'cd sub && cd "$(git rev-parse --show-toplevel)" && git commit -m x',
+    "pushd sub && git commit -m x",
+    "pushd sub && popd && git commit -m x",
+    "pushd ./sub && pushd .. && popd && popd && git commit -m x",
+    "pushd -- sub && git commit -m x",
+    "pushd sub >/dev/null && git commit -m x",
+  ])("follows a literal directory, the top of the repository, pushd and popd: allows %j", (command) => {
+    const { main } = setup("HEAD");
+    expect(run(command, main)).toMatchObject(allowed);
+  });
+
+  it.each([
+    "cd $(git rev-parse --show-toplevel) && git commit -m x", // unquoted, it can split
+    'cd x"$(git rev-parse --show-toplevel)" && git commit -m x',
+    'cd "$(git rev-parse --show-toplevel)"/sub && git commit -m x',
+    'cd "$(git rev-parse --show-toplevel)" sub && git commit -m x',
+    'cd "$(git rev-parse --show-toplevel; ls)" && git commit -m x',
+    'cd "$(git rev-parse --show-cdup)" && git commit -m x',
+    'cd "$(git -C sub rev-parse --show-toplevel)" && git commit -m x',
+    'cd "$(git rev-parse --show-toplevel $X)" && git commit -m x',
+    "popd && git commit -m x",
+    "pushd && git commit -m x",
+    "pushd sub && popd && popd && git commit -m x",
+    "pushd -n sub && git commit -m x",
+    "pushd +1 && git commit -m x",
+    "pushd - && git commit -m x",
+    "pushd sub other && git commit -m x",
+    "pushd nowhere && git commit -m x",
+    'pushd "$d" && git commit -m x',
+    "pushd sub && popd +1 && git commit -m x",
+    "pushd sub && popd -n && git commit -m x",
+  ])("blocks %j: the hook can't tell the directory", (command) => {
+    const { main } = setup("HEAD");
+    expect(run(command, main)).toMatchObject(blocked(WHERE));
+  });
+
+  it("takes the top of the repository of the directory the shell is in", () => {
+    // Kills reading the top as the project directory: from wt, the top is wt, which lacks the hooks.
+    const { main, wt } = setup();
+    expect(run('cd "$(git rev-parse --show-toplevel)" && git commit -m x', main, { cwd: wt })).toMatchObject(blocked(NO_HOOKS));
+  });
+
+  it.each(["cd $(git rev-parse --show-toplevel) && git commit -m x", "cd $(echo sub) && git commit -m x", "pushd $(echo sub) && git commit -m x"])(
+    "blocks %j with HOME a directory outside any repository: the dropped word is not a bare cd",
+    (command) => {
+      // Kills reading `cd` with its only word dropped as a bare cd to HOME, where the commit would be skipped.
+      const { parent, main } = setup("HEAD");
+      expect(run(command, main, { extra: { HOME: parent } })).toMatchObject(blocked(WHERE));
+    },
+  );
+
   it.each<[string, Record<string, string>]>([
     ["cd ~/wt && git commit -m x", {}], // kills reading ~ as a directory named ~
     ["git -C ~/wt commit -m x", {}],
@@ -1724,7 +1778,6 @@ describe("[GUARD-006] [GUARD-007] guard-git hook: the repository and worktrees a
     "cd ~nobody && git commit -m x",
     "cd sub other && git commit -m x",
     "cd && git commit -m x", // HOME is unset
-    "pushd sub && git commit -m x",
     "pushd && git commit -m x",
     "popd; git commit -m x",
     "echo \"$CDPATH\"; cd sub && git commit -m x",
@@ -2966,6 +3019,17 @@ describe("[GUARD-005] guard-git hook: read-only git subcommands", () => {
     "git grep --open-files hooks guard-git; git commit -m x",
   ])("blocks %s", (command) => {
     expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(SAME_INPUT));
+  });
+});
+
+describe("[GUARD-007] guard-git hook: the top of the work tree as a cd target", () => {
+  const WHERE = `a git command that makes commits or moves a branch is not allowed where the hook can't tell which directory it runs in (after \`cd -\`, \`pushd\` or \`popd\`, a \`cd\` or \`git -C\` to a directory that doesn't exist yet or comes from a variable, a substitution or CDPATH, or a \`cd\` after it or in an input with a loop or a function): ${HOOKS} are checked in that directory's repository. Run the \`cd\` on its own first.`;
+  it("blocks an unquoted substitution", () => {
+    expect(spawnHook("cd $(git rev-parse --show-toplevel) && git commit -m x", { project: hooked() })).toMatchObject(blocked(WHERE));
+  });
+
+  it("allows the quoted substitution", () => {
+    expect(spawnHook('cd "$(git rev-parse --show-toplevel)" && git commit -m x', { project: hooked() })).toMatchObject(allowed);
   });
 });
 

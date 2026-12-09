@@ -1300,9 +1300,9 @@ function checkCommand(tokens, state) {
   if (lower === "git" && changesGitignore(gitInvocation(words.slice(i + 1)))) state.changed = true;
   // `source` and `.` run a file in the shell, which can set anything.
   if ((words[i] === "source" || words[i] === ".") && words.length > i + 1) state.changed = true;
-  const moves = changeDirectory(tokens.slice(i), name, state);
-  if (moves !== undefined) return moves;
   state.dropped = tokens.dropped.map((p) => p - i);
+  const moves = changeDirectory(Object.assign(tokens.slice(i), { dropped: state.dropped.filter((p) => p > 0) }), name, state);
+  if (moves !== undefined) return moves;
   const blocked = checkGit(tokens.slice(i), lower, setsEnvironment, state, chdirs);
   if (blocked !== undefined) return blocked;
   if (READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) state.passed = [state.passed, words.slice(i + 1).join(" ")].filter((x) => x !== undefined && x !== "").join("\n");
@@ -1499,6 +1499,19 @@ function directoryOf(token, from) {
   return posix.resolve(from, word);
 }
 
+/** True if the `tokens` of a substitution are `git rev-parse --show-toplevel` and nothing else. */
+function isToplevel(tokens) {
+  const words = ["git", "rev-parse", "--show-toplevel"];
+  return tokens.length === words.length && tokens.every((t, k) => t.word === words[k] && !t.param && !t.dynamic && !t.splits && !t.spreads && !t.glob);
+}
+
+/** The top of the work tree `dir` is in, or undefined when it is in none. */
+function toplevelOf(dir) {
+  const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: dir, env: GIT_ENV, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const top = r.status === 0 ? r.stdout.trim() : "";
+  return top === "" ? undefined : top;
+}
+
 /**
  * Follows a command that changes the shell's directory (GUARD-007): cd and chdir to one directory, which must exist, a directory
  * alone (zsh's AUTO_CD); `state.lost` is set when the hook can't tell where it goes (pushd, popd, CDPATH, see
@@ -1511,15 +1524,39 @@ function changeDirectory(tokens, name, state) {
   if (state.moved) return WHERE;
   state.cd = true;
   state.stepped = true;
-  if (name === "pushd" || name === "popd" || tokens.some((t) => t.dynamic)) {
+  const pushing = name === "pushd";
+  if (name === "popd") {
+    const back = tokens.length === 1 ? state.stack.pop() : undefined;
+    if (back === undefined) state.lost = true;
+    else Object.assign(state, back);
+    return undefined;
+  }
+  // An unquoted substitution is dropped from the words, since it can be any number of them.
+  if (tokens.dropped?.length > 0 || tokens.some((t) => t.dynamic && t.toplevel !== true)) {
     state.lost = true;
     return undefined;
   }
   let i = auto ? 0 : 1;
-  while (i < tokens.length && CD_OPTIONS.test(tokens[i].word)) i++;
+  while (i < tokens.length && !pushing && CD_OPTIONS.test(tokens[i].word)) i++;
   if (tokens[i]?.word === "--") i++;
   const args = tokens.slice(i);
+  // `pushd` alone swaps the top two directories of its stack, which the hook doesn't follow.
+  if (pushing && args.length === 0) {
+    state.lost = true;
+    return undefined;
+  }
   const arg = args[0] ?? { word: "~" };
+  if (arg.toplevel === true && arg.word === "" && args.length === 1) {
+    const to = toplevelOf(state.primary);
+    if (to === undefined || !isDirectory(to)) {
+      state.lost = true;
+      return undefined;
+    }
+    if (pushing) state.stack.push({ primary: state.primary, dirs: state.dirs });
+    state.dirs = [...new Set(state.dirs.map((d) => toplevelOf(d) ?? d))];
+    state.primary = to;
+    return undefined;
+  }
   // CDPATH (zsh's cdpath) is searched for a relative directory that doesn't start with `.` or `..`.
   const searched = state.cdpath && !arg.word.startsWith("/") && !arg.word.startsWith("~") && !/^\.\.?(\/|$)/.test(arg.word);
   const to = args.length > 1 || searched ? undefined : directoryOf(arg, state.primary);
@@ -1527,6 +1564,7 @@ function changeDirectory(tokens, name, state) {
     state.lost = true;
     return undefined;
   }
+  if (pushing) state.stack.push({ primary: state.primary, dirs: state.dirs });
   state.dirs = [...new Set([...state.dirs, ...state.dirs.map((d) => directoryOf(arg, d))])];
   state.primary = to;
   return undefined;
@@ -1935,6 +1973,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     start,
     primary: start,
     dirs: [start],
+    stack: [],
     lost: false,
     cd: false,
     stepped: false,
@@ -1954,7 +1993,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     // The word a substitution is in is dynamic: the hook can't tell what it is. A word made only of unquoted
     // substitutions is dropped, so the word after it is marked, and marked as split too.
     const at = (marks, k) => marks !== undefined && marks.some((d) => Math.min(d, c.tokens.length - 1) === k);
-    const tokens = c.tokens.map((t, k) => ({ ...t, ...(at(c.dynamic, k) && { dynamic: true }), ...(at(c.dropped, k) && { splits: true }) }));
+    const tokens = c.tokens.map((t, k) => ({ ...t, ...(at(c.dynamic, k) && { dynamic: true }), ...(at(c.toplevel, k) && { toplevel: true }), ...(at(c.dropped, k) && { splits: true }) }));
     // Where the dropped words were, those that mention git, and the text of the heredocs and the pipe that feed the command.
     tokens.dropped = c.dropped ?? [];
     tokens.droppedGit = c.droppedGit ?? [];
@@ -2045,6 +2084,8 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
       if (outer.length === 0 && groups === 0) state.passed = undefined;
     }
     const back = t.op === ")" ? outer.pop() : undefined;
+    // `"$(git rev-parse --show-toplevel)"` alone as a word: the top of the repository of the directory it runs in.
+    if (back?.mark !== undefined && isToplevel(all.slice(back.at + 1, idx))) (back.current.toplevel ??= []).push(back.mark);
     if (back?.arith === true && arithmeticChanges(back.words.join(" "))) state.changed = true;
     // A command starts after a subshell, a function's `()` or a case pattern's `)`; a substitution in a redirection's
     // target leaves the target to read.
