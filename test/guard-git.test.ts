@@ -868,6 +868,14 @@ describe("[GUARD-004] [GUARD-005] [GUARD-008] guard-git hook: command words, wra
     ["echo x 2>> .GIT/packed-refs", GIT_WRITE],
     ["cat <> .git/HEAD", GIT_WRITE],
     // A command earlier in the input changes what the hooks check before the input runs.
+    ["printf '!tests/fixtures/*.pdf\\n' >> .gitignore && git add -A && git commit -m x", SAME_INPUT],
+    ["echo '!fixtures/sample.pdf' > tests/.gitignore && git add tests && git commit -m x", SAME_INPUT],
+    ["echo x > .GITIGNORE; git commit -m x", SAME_INPUT],
+    ["sed -i 's/pdf/txt/' .gitignore; git commit -m x", SAME_INPUT],
+    ["echo '!a.pdf' | tee -a sub/.gitignore; git commit -m x", SAME_INPUT],
+    ["cp /tmp/ignore .gitignore && git commit -m x", SAME_INPUT],
+    ["mv new-ignore .gitignore && git commit -m x", SAME_INPUT],
+    ["echo '!a.pdf' >> .git/info/exclude; git commit -m x", GIT_WRITE],
     ["rm -rf guard-git/githooks; git commit -m x", SAME_INPUT],
     ["GIT_DIR=x ls; git commit -m x", SAME_INPUT],
     ["rg --pre rm zzz; git commit -am x", SAME_INPUT],
@@ -2276,6 +2284,11 @@ describe("[GUARD-004] [GUARD-005] [GUARD-007] [GUARD-008] [GUARD-009] guard-git 
     "printf '%s\\n' \"$x\"; git commit -m x",
     'git ls-files -m | xargs prettier --write; git commit -m x',
     'cat .gitignore | grep pdf; git commit -m x',
+    "git add .gitignore && git commit -m x",
+    "git check-ignore -v .gitignore; git commit -m x",
+    "rg pdf .gitignore; git commit -m x",
+    "echo .gitignore; git commit -m x",
+    "echo x >> notes.gitignore.txt; git commit -m x",
     'ls guard-git/githooks; git diff --name-only | xargs prettier --check; git commit -m x',
     "git commit -F - <<EOF\nx * y\nEOF",
     "python3 <<EOF\nprint(2 * 3, a*b)\nEOF\ngit commit -m x",
@@ -2583,6 +2596,7 @@ describe("[GUARD-005] guard-git hook: a glob in a loop's list", () => {
     expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
   });
 });
+
 describe("[GUARD-008] guard-git hook: brace expansions with a glob and long ranges", () => {
   const project = hooked();
 
@@ -2607,6 +2621,114 @@ describe("[GUARD-008] guard-git hook: brace expansions with a glob and long rang
   });
 });
 
+describe("[GUARD-005] guard-git hook: appending an ignore rule", () => {
+  const project = hooked();
+
+  it.each([
+    "echo 'dist/' >> .gitignore && git add .gitignore && git commit -m 'chore: ignore dist'",
+    "printf '\\n.env.local\\n' >> .gitignore; git add .gitignore; git commit -m x",
+    "cat >> .gitignore <<'E'\ndist/\nE\ngit commit -m x",
+    "cat >> .gitignore <<< 'dist/'; git commit -m x",
+    "echo dist/ >>.gitignore; git commit -m x",
+    "echo dist/ >> sub/.gitignore; git commit -m x",
+    "git add .gitignore && git commit -m x",
+    "git diff .gitignore; git commit -m x",
+    "git log -- .gitignore; git commit -m x",
+    "git reset .gitignore && git commit -m x",
+    "git reset HEAD .gitignore; git commit -m x",
+    "git reset --soft HEAD~1 -- .gitignore; git commit -m x",
+    "git restore --staged .gitignore && git commit -m x",
+    "git restore -S .gitignore && git commit -m x",
+    "git annotate .gitignore; git commit -m x",
+    "git notes add -m \".gitignore\" && git commit -m x",
+    "git notes add --message .gitignore && git commit -m x",
+    "git notes add -F .gitignore && git commit -m x",
+  ])("allows %j", (command) => {
+    // Kills counting any write to a .gitignore, though an append of plain rules can only ignore more.
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    "echo -e '\\ndist/' >> .gitignore; git commit -m x",
+    "echo dist/ >> missing-dir/.gitignore; git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    "printf '\\x21x.pdf\\n' >> .gitignore; git commit -m x",
+    "printf '\\041x.pdf\\n' >> .gitignore; git commit -m x",
+    "echo -e '\\x21raw/' >> .gitignore; git commit -m x",
+    "echo '\\!raw/' >> .gitignore; git commit -m x",
+    "printf 'dist\\t\\n' >> .gitignore; git commit -m x",
+  ])("blocks %j, which can write a !", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
+  });
+
+  describe("a file with no final newline", () => {
+    const withIgnore = (text: string) => hooked({ ".gitignore": text });
+
+    it.each([
+      ["ends with a newline", "a\n", "echo dist >> .gitignore; git commit -m x", allowed],
+      ["is empty", "", "echo dist >> .gitignore; git commit -m x", allowed],
+      ["ends without one, text starts with a newline", "a", "printf '\\ndist\\n' >> .gitignore; git commit -m x", allowed],
+      ["ends without one", "a", "echo dist >> .gitignore; git commit -m x", blocked(SAME_INPUT)],
+      ["ends without one, named by a path", "a", "echo dist >> ./.gitignore; git commit -m x", blocked(SAME_INPUT)],
+    ])("a file that %s", (_name, text, command, expected) => {
+      expect(spawnHook(command, { project: withIgnore(text) })).toMatchObject(expected);
+    });
+
+    it.each([
+      ["echo \"\" >> .gitignore; git commit -m x", allowed],
+      ["echo >> .gitignore; git commit -m x", allowed],
+      ["echo -n \"\" >> .gitignore; git commit -m x", allowed],
+      ["echo \"\" \"\" >> .gitignore; git commit -m x", allowed],
+      ["echo \" \" >> .gitignore; git commit -m x", blocked(SAME_INPUT)],
+      ["echo dist >> .gitignore; git commit -m x", blocked(SAME_INPUT)],
+    ])("a file that ends without one, an append of %j", (command, expected) => {
+      expect(spawnHook(command, { project: withIgnore("a") })).toMatchObject(expected);
+    });
+
+    it("blocks after a cd, as the file it reaches isn't known", () => {
+      const project = withIgnore("a\n");
+      mkdirSync(join(project, "sub"));
+      writeFileSync(join(project, "sub", ".gitignore"), "a");
+      expect(spawnHook("cd sub && echo dist >> .gitignore; git commit -m x", { project })).toMatchObject(blocked(SAME_INPUT));
+    });
+  });
+
+  it.each([
+    "echo '!raw/' >> .gitignore; git commit -m x",
+    "printf '\\n!*.pdf\\n' >> .gitignore; git commit -m x",
+    "echo dist/ > .gitignore; git commit -m x",
+    "echo dist/ | tee .gitignore; git commit -m x",
+    "echo dist/ | tee -a .gitignore; git commit -m x",
+    'echo "$RULE" >> .gitignore; git commit -m x',
+    "echo $(cat rules) >> .gitignore; git commit -m x",
+    "cat rules >> .gitignore; git commit -m x",
+    "cat >> .gitignore <<'E'\n!raw/\nE\ngit commit -m x",
+    "cat >> .gitignore <<E\n$RULE\nE\ngit commit -m x",
+    "cat >> .gitignore <<< '!raw/'; git commit -m x",
+    "sed -i 's/x//' .gitignore; git commit -m x",
+    "cp x .gitignore; git commit -m x",
+    "echo dist/ >> .gitignore >| .gitignore; git commit -m x",
+    "git rm .gitignore; git commit -m x",
+    "git mv .gitignore x; git commit -m x",
+    "git checkout HEAD~1 -- .gitignore; git commit -m x",
+    "git restore --source=HEAD~1 .gitignore; git commit -m x",
+    "git restore .gitignore; git commit -m x",
+    "git restore --staged --worktree .gitignore; git commit -m x",
+    "git restore -SW .gitignore; git commit -m x",
+    "git reset --hard HEAD~1 -- .gitignore; git commit -m x",
+    "git reset --merge .gitignore; git commit -m x",
+    "git notes add -m x .gitignore; git commit -m x",
+    "git checkout -m .gitignore; git commit -m x",
+    "git restore -m .gitignore; git commit -m x",
+    "git switch -m .gitignore; git commit -m x",
+  ])("blocks %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
+  });
+});
 
 describe("[GUARD-005] guard-git hook: -c with a safe config key", () => {
   it.each([

@@ -9,7 +9,7 @@
 // still disable a local hook, so the host CI's per-commit repo-guard is the gate.
 // Exit code 2 blocks the tool call; stderr is shown to Claude.
 import { spawnSync } from "node:child_process";
-import { lstatSync, realpathSync, statSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { posix } from "node:path";
 
 // The environment of the git commands the hook runs, built by name.
@@ -352,9 +352,10 @@ export function tokenize(text, heredoc = false) {
       end();
       // A redirection that only reads (`<`, `<&`, `<<<`) is marked; in `<>`, which also writes, the `>` adds a second one.
       const here = c === "<" && text[i + 1] === "<";
-      tokens.push(c === "<" ? { op: ">", input: true, ...(here && { here }) } : { op: ">" });
-      // `>&`, `<&`, `>|` and `<<<` are one operator.
-      if (text[i + 1] === "&" || (c === ">" && text[i + 1] === "|")) i++;
+      const append = c === ">" && text[i + 1] === ">" && text[i + 2] !== "&" && text[i + 2] !== "|";
+      tokens.push(c === "<" ? { op: ">", input: true, ...(here && { here }) } : { op: ">", ...(append && { append }) });
+      // `>&`, `<&`, `>|`, `>>` and `<<<` are one operator.
+      if (append || text[i + 1] === "&" || (c === ">" && text[i + 1] === "|")) i++;
       else if (here) i += 2;
     } else if (c === "(" && !inWord) {
       // `((` where a word can start is arithmetic.
@@ -655,6 +656,29 @@ const READS = new Set(["cat", "less", "head", "tail", "ls", "grep", "rg", "wc", 
 // when readsOnly, the shell's directory and test builtins, and these git subcommands (`add`, `stage` and `commit` change
 // no file in the work tree; a commit has its own rules).
 const HARMLESS = new Set([...READS, "cd", "chdir", "pushd", "popd", "pwd", "echo", "true", "false", ":", "test", "[", "[["]);
+// git subcommands that only read and name a path without changing it, besides HARMLESS_GIT.
+const READS_ONLY_GIT = new Set(["check-ignore", "check-attr", "diff-files", "diff-index", "diff-tree", "describe", "whatchanged", "annotate"]);
+
+/**
+ * True if the git command `invocation` (gitInvocation's result) names a .gitignore as a path and may change it: not one
+ * that only reads or stages, `reset` without `--hard`, `--merge` or `--keep` and `restore --staged` without `--worktree`,
+ * which change only the index, nor a word that is an option's message or file (`-m`, `--message`, `-F`, `--file`; not for
+ * `checkout`, `restore` and `switch`, where `-m` is `--merge`).
+ */
+function changesGitignore({ subcommand, args }) {
+  const sub = subcommand?.toLowerCase();
+  if (HARMLESS_GIT.has(sub) || READS_ONLY_GIT.has(sub)) return false;
+  // `-m` is `--merge` for checkout, restore and switch, and `-F` and `--file` take no value there.
+  const takesValue = !["checkout", "restore", "switch"].includes(sub);
+  const paths = args.filter((a, k) => GITIGNORE.test(a) && !(takesValue && ["-m", "--message", "-F", "--file"].includes(args[k - 1])));
+  if (paths.length === 0) return false;
+  const end = args.indexOf("--");
+  const options = end === -1 ? args : args.slice(0, end);
+  const has = (long, short) => options.some((a) => isOption(a, long) || (short !== undefined && /^-[a-zA-Z]+$/.test(a) && a.includes(short)));
+  if (sub === "reset") return has("--hard") || has("--merge") || has("--keep");
+  if (sub === "restore") return !has("--staged", "S") || has("--worktree", "W");
+  return true;
+}
 const HARMLESS_GIT = new Set(["status", "log", "diff", "show", "add", "stage", "commit"]);
 
 /**
@@ -907,6 +931,8 @@ const HOOKS_PATH = /hookspath/i;
 // An assignment of the pager that shows git's output to a program that only shows it, or to none.
 const PAGER_ASSIGNMENT = /^(GIT_PAGER|PAGER)=(cat|less)?$/;
 const MENTIONS_HOOKS_PATH = `a command that mentions core.hooksPath is not allowed: ${HOOKS} depend on it.`;
+// A word that names a .gitignore: a rule there can un-ignore a PDF or raw/ output.
+const GITIGNORE = /(^|\/)\.gitignore$/i;
 // git subcommands that make commits or move a branch (GUARD-005); subtree runs commit-tree and merge.
 const MOVES = new Set(["am", "branch", "checkout", "cherry-pick", "commit", "fast-import", "merge", "pull", "rebase", "reset", "revert", "stash", "subtree", "switch", "update-ref"]);
 const CONFIG = `\`git -c\`, \`--config-env\` and \`--exec-path=\` are not allowed on a git command that makes commits or moves a branch: they can turn off ${HOOKS}.`;
@@ -1210,6 +1236,10 @@ function checkCommand(tokens, state) {
   state.stepped = false;
   // A pager of cat or less, or none, only changes how a git command that makes no commit shows its output.
   if (pager && !(lower === "git" && !MOVES.has(gitInvocation(words.slice(i + 1)).subcommand?.toLowerCase()))) setsEnvironment = true;
+  // A command other than git, echo, printf and the readers that names a .gitignore may rewrite it.
+  if (lower !== "git" && lower !== "echo" && lower !== "printf" && !(READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) && words.some((w) => GITIGNORE.test(w))) state.changed = true;
+  // A git subcommand that names one counts unless it only reads or stages.
+  if (lower === "git" && changesGitignore(gitInvocation(words.slice(i + 1)))) state.changed = true;
   const moves = changeDirectory(tokens.slice(i), name, state);
   if (moves !== undefined) return moves;
   state.dropped = tokens.dropped.map((p) => p - i);
@@ -1685,7 +1715,8 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
   // Why the command `c` is blocked: its redirections open before it runs, and a redirection into .git/ is blocked.
   const finish = (c) => {
     const writes = c.targets.filter((t) => !t.input);
-    if (writes.some(namesHooks) || (writes.length > 0 && inProtectedPath(state))) state.changed = true;
+    const ignores = writes.filter((t) => GITIGNORE.test(t.word));
+    if (writes.some(namesHooks) || (ignores.length > 0 && !(ignores.every((t) => t.append) && addsRules(c, carry) && ignores.every((t) => endsClean(state, t.word, c)))) || (writes.length > 0 && inProtectedPath(state))) state.changed = true;
     // The word a substitution is in is dynamic: the hook can't tell what it is. A word made only of unquoted
     // substitutions is dropped, so the word after it is marked, and marked as split too.
     const at = (marks, k) => marks !== undefined && marks.some((d) => Math.min(d, c.tokens.length - 1) === k);
@@ -1724,7 +1755,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
       else if (outer.some((o) => o.arith) && ARITH_ASSIGNS.test(t.word)) state.changed = true;
       if ((t.param || outer.some((o) => o.arith)) && EXPANSION_ASSIGNS.test(t.word.replaceAll("${=", "${"))) state.changed = true; // `${=x}` splits x, it assigns nothing
       if (target !== undefined) {
-        current.targets.push({ ...t, input: target.input === true });
+        current.targets.push({ ...t, input: target.input === true, append: target.append === true });
         if (target.here) current.inputs.push(t.word);
       }
       else if (t.empty) {
@@ -1787,6 +1818,51 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     target = back !== undefined && !back.subshell ? back.target : undefined;
   }
   return undefined;
+}
+
+/**
+ * True if the command `c` (its tokens, inputs and the heredoc text of a pipe, `carry`) is `echo` or `printf` with literal
+ * words, or `cat` with only a heredoc or a here-string, and no `!`: written to a .gitignore by an append, it can only
+ * ignore more.
+ */
+function addsRules(c, carry) {
+  if (carry?.text !== undefined && carry.text !== "") return false;
+  if (c.dynamic?.length > 0 || c.dropped?.length > 0) return false;
+  const [name, ...args] = c.tokens;
+  const literal = (t) => t.word !== undefined && !/[!`$]/.test(t.word) && !t.param && !t.splits && !t.spreads && !t.expands && !t.glob && !t.dynamic;
+  if (name === undefined || !literal(name) || !args.every(literal) || !c.inputs.every((x) => !/[!`$]/.test(x))) return false;
+  const base = name.word;
+  // An escape in the text can write a `!` (`\x21`, `\041`); only `\n` is read.
+  if ((base === "echo" || base === "printf") && args.some((t) => /\\/.test(t.word.replaceAll("\\n", "")))) return false;
+  return base === "echo" || base === "printf" || (base === "cat" && args.length === 0 && c.inputs.length > 0);
+}
+
+/**
+ * True if an append of `c` to the file `target` can't join the file's last line: the text starts with a newline or is empty, or each
+ * file the shell can be in has none at `target`, or one that is empty or ends with one.
+ */
+function endsClean(state, target, c) {
+  const first = c.tokens.slice(1).find((t) => !/^-[eEn]+$/.test(t.word))?.word ?? c.inputs[0] ?? "";
+  if (/^(\\n|\n)/.test(first)) return true;
+  // `echo` with no text adds only its own newline, and `printf` with none adds nothing.
+  if ((c.tokens[0].word === "echo" || c.tokens[0].word === "printf") && c.tokens.slice(1).every((t) => t.word === "" || /^-[eEn]+$/.test(t.word))) return true;
+  if (state.lost) return false;
+  return state.dirs.every((dir) => {
+    try {
+      const file = posix.resolve(dir, target);
+      if (statSync(file).size === 0) return true;
+      const fd = openSync(file, "r");
+      try {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, statSync(file).size - 1);
+        return last[0] === 10;
+      } finally {
+        closeSync(fd);
+      }
+    } catch (error) {
+      return error.code === "ENOENT";
+    }
+  });
 }
 
 /** Why `text` is blocked after an error whose message is `message` (from errorForLog): only when it contains `git` (fail closed). */
