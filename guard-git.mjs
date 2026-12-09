@@ -500,12 +500,21 @@ const KEEPS_HOOKS = /^(GIT_(AUTHOR|COMMITTER)_(NAME|EMAIL|DATE)|GIT_EDITOR|GIT_S
 const DECLARES = new Set(["export", "declare", "typeset", "readonly", "local", "integer", "float", "private", "unset"]);
 // Loops that set the variable their first word names (`for ((…))` is read as arithmetic).
 const LOOPS = new Set(["for", "select", "foreach"]);
-// A loop variable that is a lowercase name sets a shell variable, not one of the environment that git and the hooks read,
-// unless it is one zsh ties to an uppercase one (`path` is PATH).
-const PLAIN_LOOP_VARIABLE = /^[a-z][a-z0-9_]*$/;
+// A name that starts with a lowercase letter or `_` and has no subscript is a shell variable, not one of the environment that
+// git, the hooks' sh and bun read (those are uppercase), unless zsh ties it to an uppercase one (`path` is `PATH`).
+const PLAIN_NAME = /^[a-z_][A-Za-z0-9_]*$/;
 const TIED = new Set(["path", "cdpath", "fpath", "manpath", "mailpath", "module_path", "psvar", "watch", "fignore", "histchars"]);
-// Commands that set variables their words or input name.
-const ASSIGNS = new Set(["read", "getopts", "mapfile", "readarray", "vared", "let", "getln", "zparseopts", "zmodload"]);
+// Commands that set variables their words or input name, whatever they are.
+const ASSIGNS = new Set(["zparseopts", "zmodload"]);
+// Commands that set the variables their non-option words name, with the options that take a value: an array name (`a`,
+// `A`), another word or, for mapfile and readarray, a callback (`C`) that runs a command.
+const NAMES = new Map([
+  ["read", { values: "adinNptuA", arrays: "aA" }],
+  ["mapfile", { values: "dnOsuCc", arrays: "" }],
+  ["readarray", { values: "dnOsuCc", arrays: "" }],
+  ["vared", { values: "prMmiI", arrays: "" }],
+  ["getln", { values: "", arrays: "" }],
+]);
 // An arithmetic assignment, increment or decrement; and a `${…}`, `$[…]` or zsh subscript `$name[…]` that holds one or
 // a `=` default.
 const ARITH_ASSIGNS = /(?<![=!<>])=(?!=)|\+\+|--/;
@@ -516,7 +525,59 @@ const STRING_TESTS = new Set(["=", "==", "!=", "=~"]);
 
 /** Whether setting or unsetting the variable that the assignment or name `word` names can turn off the hooks. */
 function changesVariable(word) {
-  return !KEEPS_HOOKS.test(word.replace(/\+?=[\s\S]*$/, ""));
+  return changesName(word.replace(/\+?=[\s\S]*$/, ""));
+}
+
+/** Whether `name` is not a plain name or one that keeps the hooks (KEEPS_HOOKS). */
+function changesName(name) {
+  return !KEEPS_HOOKS.test(name) && !(PLAIN_NAME.test(name) && !TIED.has(name));
+}
+
+/**
+ * Whether the arithmetic `text` assigns, increments or decrements anything but plain names: an assignment operator or
+ * `++` or `--` on a plain name is skipped, so one left over (a subscript, a name given by `$`) counts.
+ */
+function arithmeticChanges(text) {
+  let changes = false;
+  const skip = (name) => {
+    if (changesName(name)) changes = true;
+    return " ";
+  };
+  const rest = text
+    .replace(/(?<![\w$])([A-Za-z_]\w*)\s*(?:\+\+|--|(?:\*\*|<<|>>|[-+*/%&^|])?=(?!=))/g, (_, name) => skip(name))
+    .replace(/(?:\+\+|--)\s*(?<![\w$])([A-Za-z_]\w*)(?![\w[])/g, (_, name) => skip(name));
+  return changes || ARITH_ASSIGNS.test(rest);
+}
+
+/**
+ * Whether `read` or another NAMES command with arguments `args` (tokens) sets a variable that is not a plain name, or can
+ * set none that it names (`read` with no name sets `REPLY`). An option's value counts when it can be a name.
+ */
+function namesChange(name, args, gaps) {
+  if (gaps.length > 0) return true;
+  const { values, arrays } = NAMES.get(name);
+  const unknown = (t) => t.splits || t.spreads || t.dynamic || t.param || t.nameOpen === true;
+  const names = [];
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i].word;
+    if (word === "--") {
+      names.push(...args.slice(i + 1));
+      break;
+    }
+    if (word.length < 2 || word[0] !== "-") {
+      names.push(args[i]);
+      continue;
+    }
+    for (let j = 1; j < word.length; j++) {
+      if (!values.includes(word[j])) continue;
+      if (word[j] === "C") return true;
+      const value = j < word.length - 1 ? { word: word.slice(j + 1) } : args[++i];
+      if (value === undefined) return true;
+      if (arrays.includes(word[j]) || unknown(value) || /^[A-Za-z_]\w*(\[|$)/.test(value.word)) names.push(value);
+      break;
+    }
+  }
+  return names.length === 0 || names.some((t) => unknown(t) || changesName(t.word));
 }
 
 /**
@@ -528,8 +589,22 @@ function changesVariable(word) {
 function setsVariable(name, args, gaps = []) {
   const unknown = (t) => t.splits || t.spreads || t.dynamic || t.param;
   const names = (t) => changesVariable(t.word) || t.nameOpen === true;
-  if (DECLARES.has(name)) return gaps.length > 0 || args.some((t) => !t.word.startsWith("-") && !t.word.startsWith("+") && names(t));
-  if (LOOPS.has(name)) return gaps.includes(0) || (args.length > 0 && (args[0].nameOpen === true || (changesVariable(args[0].word) && !PLAIN_LOOP_VARIABLE.test(args[0].word) || TIED.has(args[0].word))));
+  if (DECLARES.has(name)) {
+    // A name that is exported (`-x`) or made a reference to another variable (`-n`) can be, or set, any variable.
+    if (name === "export" || args.some((t) => /^-[A-Za-z]*[xn]/.test(t.word))) {
+      return gaps.length > 0 || args.some((t) => !t.word.startsWith("-") && !t.word.startsWith("+") && (!KEEPS_HOOKS.test(t.word.replace(/\+?=[\s\S]*$/, "")) || t.nameOpen === true));
+    }
+    return gaps.length > 0 || args.some((t) => !t.word.startsWith("-") && !t.word.startsWith("+") && names(t));
+  }
+  if (LOOPS.has(name)) {
+    // zsh takes every word before `in`, `(`, `do` or `{` as a loop variable (`for f PATH in …`); a `(` starts a command of
+    // its own, so the words end there.
+    // A `do` that is the first word is a name (`for do PATH in …`): it ends the names only after one.
+    const end = args.findIndex((t, k) => t.word === "in" || (t.word === "do" && k > 0) || t.word === "{");
+    const loopNames = end === -1 ? args : args.slice(0, end);
+    if (gaps.some((g) => g <= loopNames.length)) return true;
+    return loopNames.some((t) => t.nameOpen === true || changesName(t.word));
+  }
   if (name === "printf" || name === "print" || name === "set") {
     // The options end at the first word that is known and isn't one (or at `--`); a word that can be an option or
     // several words before it can be `-v` or `-A`.
@@ -540,6 +615,9 @@ function setsVariable(name, args, gaps = []) {
     }
     return gaps.length > 0;
   }
+  if (NAMES.has(name)) return namesChange(name, args, gaps);
+  if (name === "getopts") return gaps.length > 0 || args.length < 2 || unknown(args[1]) || args[1].nameOpen === true || changesName(args[1].word);
+  if (name === "let") return gaps.length > 0 || args.length === 0 || args.some((t) => unknown(t) || /[$`]/.test(t.word) || arithmeticChanges(t.word));
   if (ASSIGNS.has(name)) return true;
   const words = args.map((t) => t.word);
   return words.some((a) => ARITH_TESTS.has(a)) && words.some((a) => !STRING_TESTS.has(a) && ARITH_ASSIGNS.test(a));
@@ -1369,8 +1447,11 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     if (t.unparsable) return state.git ? UNPARSABLE : undefined;
     if (t.word !== undefined) {
       if (HOOKS_PATH.test(t.word)) return MENTIONS_HOOKS_PATH;
-      // Arithmetic and `${…}` can set variables for the rest of the shell.
-      if ((outer.some((o) => o.arith) && ARITH_ASSIGNS.test(t.word)) || ((t.param || outer.some((o) => o.arith)) && EXPANSION_ASSIGNS.test(t.word))) state.changed = true;
+      // Arithmetic and `${…}` can set variables for the rest of the shell. The words of arithmetic are read together when it
+      // ends, since an operator can be a word of its own; a word of a substitution in it counts alone.
+      if (outer.at(-1)?.arith === true) outer.at(-1).words.push(t.word);
+      else if (outer.some((o) => o.arith) && ARITH_ASSIGNS.test(t.word)) state.changed = true;
+      if ((t.param || outer.some((o) => o.arith)) && EXPANSION_ASSIGNS.test(t.word)) state.changed = true;
       if (target !== undefined) {
         current.targets.push({ ...t, input: target.input === true });
         if (target.here) current.inputs.push(t.word);
@@ -1399,7 +1480,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
         current = { tokens: [], targets: [], inputs: [] };
       }
       if (!t.subshell && target === undefined && !t.body) (current.dynamic ??= []).push(current.tokens.length);
-      outer.push({ current, subshell: t.subshell === true, arith: t.arith === true, target });
+      outer.push({ current, subshell: t.subshell === true, arith: t.arith === true, target, words: [] });
       current = { tokens: [], targets: [], inputs: [] };
       target = undefined;
       continue;
@@ -1415,6 +1496,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
       if (outer.length === 0 && groups === 0) state.passed = undefined;
     }
     const back = t.op === ")" ? outer.pop() : undefined;
+    if (back?.arith === true && arithmeticChanges(back.words.join(" "))) state.changed = true;
     // A command starts after a subshell, a function's `()` or a case pattern's `)`; a substitution in a redirection's
     // target leaves the target to read.
     current = back === undefined || back.subshell ? { tokens: [], targets: [], inputs: [] } : back.current;
