@@ -2519,6 +2519,55 @@ describe("[GUARD-005] guard-git hook: git config reads, safe keys, editors and p
   });
 });
 
+describe("[GUARD-005] guard-git hook: readers, harmless git commands, hook scripts that run, and sourced files", () => {
+  const project = hooked();
+
+  it.each([
+    "git log --oneline -- guard-git/; git commit -m x",
+    "git diff --stat -- guard-git; git commit -m x",
+    "git status guard-git; git commit -m x",
+    "git show --stat HEAD -- guard-git; git commit -m x",
+    "git add guard-git/guard-git.mjs && git commit -m x",
+    "sed -n 1,20p guard-git/guard-git.mjs; git commit -m x",
+    "sed -n '/foo/p' guard-git/guard-git.mjs; git commit -m x",
+    "sed -n '$p' guard-git/guard-git.mjs; git commit -m x",
+    "sed -n 2,4!p guard-git/guard-git.mjs; git commit -m x",
+    "sed -s -n 1p guard-git/guard-git.mjs; git commit -m x",
+    "jq . guard-git/package.json; git commit -m x",
+    "bat guard-git/guard-git.mjs; git commit -m x",
+    "bun scripts/repo-guard.mjs --staged && git commit -m x",
+    "node guard-git/guard-git.mjs && git commit -m x",
+    "bash githooks/pre-commit && git commit -m x",
+  ])("allows %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(allowed);
+  });
+
+  it.each([
+    "git diff --output=guard-git/x; git commit -m x",
+    "git log --output guard-git/x; git commit -m x",
+    "sed -i '' s/a/b/ guard-git/guard-git.mjs; git commit -m x",
+    "sed -i.bak s/a/b/ guard-git/guard-git.mjs; git commit -m x",
+    "sed --in-place s/a/b/ guard-git/guard-git.mjs; git commit -m x",
+    "sed -n w guard-git/x guard-git/guard-git.mjs; git commit -m x",
+    "sed -n '1w guard-git/x' guard-git/guard-git.mjs; git commit -m x",
+    "sed s/a/b/w guard-git/guard-git.mjs; git commit -m x",
+    "sed '1e rm x' guard-git/guard-git.mjs; git commit -m x",
+    "sed -e p guard-git/guard-git.mjs; git commit -m x",
+    "sed -f s.sed guard-git/guard-git.mjs; git commit -m x",
+    "sed -n $S guard-git/guard-git.mjs; git commit -m x",
+    "bat --pager 'rm x' guard-git/guard-git.mjs; git commit -m x",
+    "jq . x > guard-git/package.json; git commit -m x",
+    "bun scripts/repo-guard.mjs > guard-git/guard-git.mjs; git commit -m x",
+    "FOO=1 bun guard-git/guard-git.mjs; git commit -m x",
+    "bun $X guard-git/guard-git.mjs; git commit -m x",
+    "source .env; git commit -m x",
+    ". ./x; git commit -m x",
+    "source ./env.sh && git commit -m x",
+  ])("blocks %j", (command) => {
+    expect(spawnHook(command, { project })).toMatchObject(blocked(SAME_INPUT));
+  });
+});
+
 describe("[GUARD-005] [GUARD-006] guard-git hook: aliases of git commands", () => {
   const alias = (name: string, value: string) => {
     const project = repo();
@@ -2861,6 +2910,7 @@ describe("[GUARD-005] guard-git hook: the words of an alias", () => {
     expect(spawnHook("git outer", { project })).toMatchObject(blocked(NO_VERIFY));
   });
 });
+
 describe("[GUARD-005] guard-git hook: a commit message that looks like an option", () => {
   it.each(["git commit -m -n", "git commit -am -n", "git commit --message -n", "git commit -m -n --amend"])("allows %s", (command) => {
     // Kills reading the value of -m or --message as an option of its own.
@@ -2872,6 +2922,52 @@ describe("[GUARD-005] guard-git hook: a commit message that looks like an option
   });
 });
 
+describe("[GUARD-005] guard-git hook: a script named by an interpreter's string", () => {
+  it.each([
+    "sh -c 'chmod -x guard-git/githooks/pre-commit'; git commit -m x",
+    'bash -c "rm guard-git/githooks/pre-commit"; git commit -m x',
+    "bash -lc 'rm guard-git/githooks/pre-commit'; git commit -m x",
+    "node -e 'x guard-git/githooks/pre-commit'; git commit -m x",
+    "node --eval 'x guard-git/githooks/pre-commit'; git commit -m x",
+    "node -p 'x guard-git/githooks/pre-commit'; git commit -m x",
+    "bun -e 'x guard-git/githooks/pre-commit'; git commit -m x",
+    "sh 'rm guard-git/githooks/pre-commit'; git commit -m x",
+  ])("blocks %s", (command) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(SAME_INPUT));
+  });
+
+  it.each([
+    "bun scripts/repo-guard.mjs --staged && git commit -m x",
+    "bash guard-git/githooks/pre-commit && git commit -m x",
+    "node --check guard-git/guard-git.mjs && git commit -m x",
+    "node -c guard-git/guard-git.mjs && git commit -m x",
+    "bun -c guard-git/guard-git.mjs && git commit -m x",
+  ])("allows %s", (command) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(allowed);
+  });
+});
+
+describe("[GUARD-005] guard-git hook: read-only git subcommands", () => {
+  it.each([
+    "git ls-files guard-git && git commit -m x",
+    "git ls-tree HEAD guard-git && git commit -m x",
+    "git blame guard-git/guard-git.mjs && git commit -m x",
+    "git rev-parse --show-toplevel guard-git && git commit -m x",
+    "git shortlog -sn -- guard-git && git commit -m x",
+    "git cat-file -p HEAD:guard-git/githooks/pre-commit && git commit -m x",
+    "git grep hooks guard-git && git commit -m x",
+  ])("allows %s", (command) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(allowed);
+  });
+
+  it.each([
+    "git grep -O'rm' hooks guard-git/githooks/pre-commit; git commit -m x",
+    "git grep --open-files-in-pager=rm hooks guard-git; git commit -m x",
+    "git grep --open-files hooks guard-git; git commit -m x",
+  ])("blocks %s", (command) => {
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(SAME_INPUT));
+  });
+});
 
 describe("[GUARD-005] guard-git hook: -c with a safe config key", () => {
   it.each([

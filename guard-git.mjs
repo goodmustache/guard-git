@@ -651,7 +651,7 @@ function setsVariable(name, args, gaps = []) {
   return words.some((a) => ARITH_TESTS.has(a)) && words.some((a) => !STRING_TESTS.has(a) && ARITH_ASSIGNS.test(a));
 }
 // Commands that only read the files they name, when readsOnly.
-const READS = new Set(["cat", "less", "head", "tail", "ls", "grep", "rg", "wc", "diff", "stat", "file"]);
+const READS = new Set(["cat", "less", "head", "tail", "ls", "grep", "rg", "wc", "diff", "stat", "file", "jq", "bat", "sed"]);
 // Commands that change nothing in a directory, so one run from inside a protected path is not a change of it: the READS
 // when readsOnly, the shell's directory and test builtins, and these git subcommands (`add`, `stage` and `commit` change
 // no file in the work tree; a commit has its own rules).
@@ -679,7 +679,7 @@ function changesGitignore({ subcommand, args }) {
   if (sub === "restore") return !has("--staged", "S") || has("--worktree", "W");
   return true;
 }
-const HARMLESS_GIT = new Set(["status", "log", "diff", "show", "add", "stage", "commit"]);
+const HARMLESS_GIT = new Set(["status", "log", "diff", "show", "add", "stage", "commit", "ls-files", "ls-tree", "blame", "rev-parse", "shortlog", "cat-file", "grep"]);
 
 /**
  * True if the command `name` with arguments `args` (tokens) only reads (READS): nothing is `assigned` before it
@@ -690,8 +690,53 @@ const HARMLESS_GIT = new Set(["status", "log", "diff", "show", "add", "stage", "
  */
 function readsOnly(name, args, assigned) {
   if (!READS.has(name) || assigned) return false;
+  if (name === "sed") return readsSed(args);
+  // `bat --pager` runs a command, as `rg --pre` does.
+  if (name === "bat") return !args.some((t) => isOption(t.word, "--pager") || t.dynamic || t.param);
   // Any word, even after `--`: an option can take `--` as its value (`rg -e -- --pre cmd`).
   return name !== "rg" || !args.some((t) => t.word === "--pre" || t.word.startsWith("--pre=") || t.dynamic || t.param);
+}
+
+// sed's options that only choose how it reads and prints, and its scripts that only print or delete lines: an address
+// (a number, `$` or a `/…/` of plain text) or a range of two, then one of p, d, q, Q or =.
+const SED_OPTIONS = /^(-[nsErzu]+|--(quiet|silent|regexp-extended|separate|null-data|unbuffered|posix|sandbox))$/;
+const SED_SCRIPT = /^(?:(?:\d+|\$|\/[^/\\;{}]*\/)(?:,(?:\d+|\$|\/[^/\\;{}]*\/))?!?)?[pdqQ=]$/;
+
+/**
+ * True if `sed` with arguments `args` (tokens) only reads: options that only choose how it reads and prints (no `-i`,
+ * `--in-place`, `-e` or `-f`), and one literal script that only prints or deletes lines (SED_SCRIPT), so none of sed's
+ * `w`, `W` or `e` commands or `s///w` and `s///e` flags can run. A script the hook can't read this way counts as a write.
+ */
+function readsSed(args) {
+  let script;
+  let options = true;
+  for (const t of args) {
+    if (t.splits || t.spreads) return false;
+    if (options && t.word === "--") options = false;
+    else if (options && t.word.startsWith("-") && t.word !== "-") {
+      if (t.dynamic || t.param || !SED_OPTIONS.test(t.word)) return false;
+    } else if (script === undefined) {
+      if (t.dynamic || t.param || t.glob || !SED_SCRIPT.test(t.word)) return false;
+      script = t.word;
+    }
+  }
+  return script !== undefined;
+}
+
+// The files of the hook and the githooks that are scripts, which bun, node, sh and bash run by their name.
+const SCRIPT_FILES = new Set(["guard-git.mjs", "forbidden.mjs", "log.mjs", "pre-commit", "reference-transaction", "repo-guard.mjs", "cli.mjs"]);
+
+/** The token of the script that bun, node, sh or bash (`name`) runs when it is one of SCRIPT_FILES, with nothing `assigned` before it; else undefined. */
+function guardScript(tokens, name, assigned) {
+  if (assigned || !["bun", "node", "sh", "bash"].includes(name)) return undefined;
+  const operands = tokens.slice(name === "bun" && tokens[1]?.word === "run" ? 2 : 1);
+  const first = operands.findIndex((t) => !t.word.startsWith("-"));
+  const script = operands[first];
+  // An option before the script that takes a string to run: that string is not a file.
+  const shell = name === "sh" || name === "bash";
+  const runsString = (w) => (w.startsWith("--") ? !shell && (w === "--eval" || w === "--print") : (shell ? /^-[a-zA-Z]*c/ : /^-[a-zA-Z]*[ep]/).test(w));
+  if (script === undefined || /\s/.test(script.word) || operands.slice(0, first).some((t) => runsString(t.word)) || script.dynamic || script.param || script.glob || script.splits || script.spreads) return undefined;
+  return SCRIPT_FILES.has(posix.basename(script.word)) ? script : undefined;
 }
 // A path segment that is, or is in, a protected path (GUARD-006's guard-git/ and scripts, and .git/) of the host or one of its worktrees.
 const PROTECTED_SEGMENT = /(^|\/)(guard-git|githooks|\.git)(\/|$)/i;
@@ -1231,7 +1276,7 @@ function checkCommand(tokens, state) {
   if (tokens.input !== undefined && tokens.input !== "") {
     const lower = i < words.length ? posix.basename(words[i]).toLowerCase() : "";
     const sub = lower === "git" ? gitInvocation(words.slice(i + 1)).subcommand?.toLowerCase() : undefined;
-    if (READS.has(lower) || lower === "echo" || sub === "commit" || sub === "tag") state.passed = [state.passed, tokens.input].filter((x) => x !== undefined && x !== "").join("\n");
+    if ((READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) || lower === "echo" || sub === "commit" || sub === "tag") state.passed = [state.passed, tokens.input].filter((x) => x !== undefined && x !== "").join("\n");
     else if (tokens.input.replace(/['"\\]/g, "").split(/[\s;&|()<>`$]+/).some((w) => w !== "" && namesHooks({ word: w, glob: w.includes("/") && /[*?[]/.test(w) }))) state.changed = true;
   }
   if (i >= words.length) {
@@ -1253,6 +1298,8 @@ function checkCommand(tokens, state) {
   if (lower !== "git" && lower !== "echo" && lower !== "printf" && !(READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) && words.some((w) => GITIGNORE.test(w))) state.changed = true;
   // A git subcommand that names one counts unless it only reads or stages.
   if (lower === "git" && changesGitignore(gitInvocation(words.slice(i + 1)))) state.changed = true;
+  // `source` and `.` run a file in the shell, which can set anything.
+  if ((words[i] === "source" || words[i] === ".") && words.length > i + 1) state.changed = true;
   const moves = changeDirectory(tokens.slice(i), name, state);
   if (moves !== undefined) return moves;
   state.dropped = tokens.dropped.map((p) => p - i);
@@ -1267,7 +1314,7 @@ function checkCommand(tokens, state) {
   if (listAt !== -1 && tokens.some((t, k) => inList(k) && namesHooks(t))) markGlobList(state);
   if (
     setsVariable(name, tokens.slice(i + 1), tokens.dropped.map((p) => p - i - 1).filter((p) => p >= 0)) ||
-    (READS.has(lower) ? !readsOnly(lower, tokens.slice(i + 1), assigned) : !quietGit(tokens.slice(i), lower) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some((token, k) => namesHooks(token, !nothing && !inList(k))))
+    (READS.has(lower) ? !readsOnly(lower, tokens.slice(i + 1), assigned) : !quietGit(tokens.slice(i), lower) && (close === -1 ? tokens : tokens.slice(0, close + 1)).some((token, k) => token !== guardScript(tokens.slice(i), lower, assigned) && namesHooks(token, !nothing && !inList(k))))
   ) {
     state.changed = true;
   }
@@ -1408,9 +1455,16 @@ function changesNothing(tokens, name, assigned) {
 function quietGit(tokens, name) {
   const lower = name.toLowerCase();
   if (lower === "git-config") return readsOrSetsSafeKey(tokens.slice(1));
-  if (lower !== "git") return false;
+  if (lower !== "git") return lower.startsWith("git-") && quietSubcommand(lower.slice(4), tokens.slice(1));
   const { subcommand, at } = gitInvocation(tokens.slice(1).map((t) => t.word));
-  return subcommand?.toLowerCase() === "config" && readsOrSetsSafeKey(tokens.slice(at + 2));
+  if (subcommand === undefined) return false;
+  if (subcommand.toLowerCase() === "config") return readsOrSetsSafeKey(tokens.slice(at + 2));
+  return quietSubcommand(subcommand.toLowerCase(), tokens.slice(at + 2));
+}
+
+/** True if the git subcommand `sub` with arguments `args` is one of HARMLESS_GIT and doesn't write a file (`--output`, or a prefix of it, of diff, log and show; `-O` or `--open-files-in-pager` of grep, which runs a command). */
+function quietSubcommand(sub, args) {
+  return HARMLESS_GIT.has(sub) && !args.some((t) => isOption(t.word, "--output") || (sub === "grep" && (/^-[a-zA-Z]*O/.test(t.word) || isOption(t.word, "--open-files-in-pager"))));
 }
 
 /** True if `git config`'s `args` only read, or write only a safe key. */
