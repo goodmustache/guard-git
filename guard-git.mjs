@@ -980,9 +980,13 @@ const ARGS =
 const HOOKS_PATH = /hookspath/i;
 // An assignment of the pager that shows git's output to a program that only shows it, or to none.
 const PAGER_ASSIGNMENT = /^(GIT_PAGER|PAGER)=(cat|less)?$/;
-const MENTIONS_HOOKS_PATH = `a command that mentions core.hooksPath is not allowed: ${HOOKS} depend on it.`;
+// An assignment of git's config through the environment that names core.hooksPath.
+const CONFIG_ENV_HOOKS_PATH = /^GIT_CONFIG_(KEY_\d+|PARAMETERS)=.*hookspath/i;
 // A word that names a .gitignore: a rule there can un-ignore a PDF or raw/ output.
 const GITIGNORE = /(^|\/)\.gitignore$/i;
+// A word that names a git config file or .git/.
+const CONFIG_FILE = /gitconfig|(^|\/)\.git(\/|$)|git\/config$/i;
+const MENTIONS_HOOKS_PATH = `a command that sets core.hooksPath is not allowed: ${HOOKS} depend on it.`;
 // git subcommands that make commits or move a branch (GUARD-005); subtree runs commit-tree and merge.
 const MOVES = new Set(["am", "branch", "checkout", "cherry-pick", "commit", "fast-import", "merge", "pull", "rebase", "reset", "revert", "stash", "subtree", "switch", "update-ref"]);
 const CONFIG = `\`git -c\`, \`--config-env\` and \`--exec-path=\` are not allowed on a git command that makes commits or moves a branch: they can turn off ${HOOKS}.`;
@@ -1233,6 +1237,7 @@ function mayBeGit(token) {
  */
 function checkCommand(tokens, state) {
   const words = tokens.map((t) => t.word);
+  if (words.some((w) => CONFIG_ENV_HOOKS_PATH.test(w))) return MENTIONS_HOOKS_PATH;
   let i = 0;
   let setsEnvironment = false;
   // Whether a pager that only shows output (PAGER_ASSIGNMENT) is set for the command.
@@ -1299,6 +1304,8 @@ function checkCommand(tokens, state) {
   state.stepped = false;
   // A pager of cat or less, or none, only changes how a git command that makes no commit shows its output.
   if (pager && !(lower === "git" && !makesCommits(resolveAlias(gitInvocation(words.slice(i + 1)).subcommand?.toLowerCase(), words.slice(i + 1), state).subcommand))) setsEnvironment = true;
+  // A command other than git that names a config file and core.hooksPath, in its words, its input or the pipe before it, and may write the file.
+  if (lower !== "git" && !(READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) && words.some((w) => CONFIG_FILE.test(w)) && (state.mentions === true || HOOKS_PATH.test(tokens.input ?? ""))) return MENTIONS_HOOKS_PATH;
   // A command other than git, echo, printf and the readers that names a .gitignore may rewrite it.
   if (lower !== "git" && lower !== "echo" && lower !== "printf" && !(READS.has(lower) && readsOnly(lower, tokens.slice(i + 1), assigned)) && words.some((w) => GITIGNORE.test(w))) state.changed = true;
   // A git subcommand that names one counts unless it only reads or stages.
@@ -1808,6 +1815,8 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   // `git-$X`: the subcommand comes from a variable or a substitution (cut from the word, so the name ends at `git-`).
   if (invocation.at === -1 && (tokens[0].splits || invocation.subcommand === "" || invocation.subcommand.includes("$"))) return SHIFTS;
   const { options } = invocation;
+  // git's global options, and their values, that name core.hooksPath: `-c core.hooksPath=…`, `--config-env=core.hooksPath=…`.
+  if (words.slice(1, invocation.at + 1).some((w) => HOOKS_PATH.test(w))) return MENTIONS_HOOKS_PATH;
   // A case-insensitive disk runs `git SUBTREE` as git-subtree. An alias is the command it runs.
   const resolved = name.toLowerCase() === "git" ? resolveAlias(invocation.subcommand?.toLowerCase(), words.slice(1, invocation.at + 1), state) : { subcommand: invocation.subcommand?.toLowerCase(), extra: [] };
   const { subcommand } = resolved;
@@ -1836,6 +1845,7 @@ function checkGit(tokens, name, setsEnvironment, state, chdirs = []) {
   if (subcommand === "mv") return forbiddenPaths(args.filter((a) => !a.startsWith("-")));
   if (subcommand === "hash-object") return hashesCommit(args) ? HASH_OBJECT : undefined;
   if (subcommand === "commit-tree") return `\`git commit-tree\` is not allowed: it skips ${SKIPS}.`;
+  if (subcommand === "config" && argTokens.some((t) => HOOKS_PATH.test(t.word)) && (writesConfig(argTokens) || argTokens.some((t) => /hookspath=/i.test(t.word)))) return MENTIONS_HOOKS_PATH;
   if (subcommand === "config" && writesConfig(argTokens) && !setsSafeConfigKey(argTokens)) state.changed = true;
   if (MAKES_REPOSITORY.has(subcommand) && !(subcommand === "worktree" && args[0]?.toLowerCase() === "list")) state.repository = true;
   // A word up to the subcommand that can shift git's words (shifts) can hold the real subcommand and its options, so the
@@ -1968,7 +1978,6 @@ function buildsGit(command) {
 /** Why `command` is blocked, or undefined when it may run. `projectDir` is the directory the command starts in. */
 export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd()) {
   if (importError !== undefined) throw importError;
-  if (HOOKS_PATH.test(command)) return MENTIONS_HOOKS_PATH;
   const tokens = tokenize(command);
   const start = posix.resolve(projectDir);
   const state = {
@@ -1993,6 +2002,8 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
   // Why the command `c` is blocked: its redirections open before it runs, and a redirection into .git/ is blocked.
   const finish = (c) => {
     const writes = c.targets.filter((t) => !t.input);
+    // A write into a git config file whose command or input names core.hooksPath.
+    if (writes.some((t) => CONFIG_FILE.test(t.word)) && [...c.tokens.map((t) => t.word), ...c.inputs, carry?.text ?? ""].some((x) => HOOKS_PATH.test(x))) return MENTIONS_HOOKS_PATH;
     const ignores = writes.filter((t) => GITIGNORE.test(t.word));
     if (writes.some(namesHooks) || (ignores.length > 0 && !(ignores.every((t) => t.append) && addsRules(c, carry) && ignores.every((t) => endsClean(state, t.word, c)))) || (writes.length > 0 && inProtectedPath(state))) state.changed = true;
     // The word a substitution is in is dynamic: the hook can't tell what it is. A word made only of unquoted
@@ -2005,6 +2016,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
     tokens.arithmetic = outer.some((o) => o.arith);
     tokens.input = [...c.inputs, carry?.text].filter((x) => x !== undefined && x !== "").join("\n");
     groups = Math.max(0, groups + c.tokens.filter((t) => t.word === "{").length - c.tokens.filter((t) => t.word === "}").length);
+    if (c.tokens.some((t) => HOOKS_PATH.test(t.word))) state.mentions = true;
     // A write after a glob in a loop's list may write what the glob names.
     if (globsInLoop(state, writes.map((t) => t.word)) && writes.some((t) => t.word !== "/dev/null" && !/^[0-9-]+$/.test(t.word))) state.changed = true;
     const loop = trackLoops(tokens, state);
@@ -2026,7 +2038,6 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
   for (const [idx, t] of all.entries()) {
     if (t.unparsable) return state.git ? UNPARSABLE : undefined;
     if (t.word !== undefined) {
-      if (HOOKS_PATH.test(t.word)) return MENTIONS_HOOKS_PATH;
       // Arithmetic and `${…}` can set variables for the rest of the shell. The words of arithmetic are read together when it
       // ends, since an operator can be a word of its own; a word of a substitution in it counts alone.
       if (outer.at(-1)?.arith === true) outer.at(-1).words.push(t.word);
@@ -2085,6 +2096,7 @@ export function check(command, projectDir = process.env.CLAUDE_PROJECT_DIR || pr
       carry = { text: state.passed, depth: outer.length, groups };
       state.passed = undefined;
     } else if (t.op === ";") {
+      state.mentions = false;
       if (carry !== undefined && outer.length <= carry.depth && groups <= carry.groups) carry = undefined;
       if (outer.length === 0 && groups === 0) state.passed = undefined;
     }

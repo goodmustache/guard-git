@@ -62,7 +62,7 @@ const SKIPS = "the pre-commit hook that refuses PDFs and raw/ output";
 const NO_VERIFY = `\`git commit --no-verify\` and \`-n\` are not allowed: they skip ${SKIPS}.`;
 const COMMIT_TREE = `\`git commit-tree\` is not allowed: it skips ${SKIPS}.`;
 const HOOKS = "the git hooks in guard-git/githooks/ that refuse PDFs and raw/ output";
-const HOOKS_PATH = `a command that mentions core.hooksPath is not allowed: ${HOOKS} depend on it.`;
+const HOOKS_PATH = `a command that sets core.hooksPath is not allowed: ${HOOKS} depend on it.`;
 const SETUP = `so ${HOOKS} would not run. Run scripts/setup-claude.sh first.`;
 const CONFIG = `\`git -c\`, \`--config-env\` and \`--exec-path=\` are not allowed on a git command that makes commits or moves a branch: they can turn off ${HOOKS}.`;
 const KEEPS =
@@ -349,11 +349,37 @@ describe("guard-git hook: git commit", () => {
     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x git commit -m x",
     "printf '[core]\\nhookspath = x\\n' >> .git/config",
     "printf '[core]\\nhookspath = x\\n' >>! .git/config",
+    "git -ccore.hooksPath=/dev/null status",
+    "git --config-env=core.hooksPath=V status",
+    "git --config-env core.hookspath=V status",
+    "GIT_CONFIG_PARAMETERS=\"'core.hookspath'='x'\" git status",
+    "export GIT_CONFIG_KEY_0=core.hooksPath",
+    "git config --global core.hooksPath x",
+    "git config -f ~/.gitconfig core.hooksPath x",
+    "git config core.hooksPath=x",
+    "echo '[core]\nhookspath = x' | tee ~/.gitconfig",
+    "cat >> ~/.gitconfig <<EOF\n[core]\n\thooksPath = x\nEOF",
+    "sed -i 's/^/hookspath=x/' .git/config",
+  ])("[GUARD-004] blocks %j, which can set core.hooksPath", (command) => {
+    // Kills matching case-sensitively, matching only the raw text, or matching only a git config write, a -c, an env or a config file write.
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(HOOKS_PATH));
+  });
+
+  it.each([
     "git status; echo hooksPath",
     "git status # core.hooksPath",
-  ])("[GUARD-004] blocks %j, which mentions core.hooksPath", (command) => {
-    // Kills matching case-sensitively, matching only the raw text, or matching only the unquoted words (a comment).
-    expect(spawnHook(command, { project: hooked() })).toMatchObject(blocked(HOOKS_PATH));
+    'git commit -m "docs: explain core.hooksPath setup"',
+    'gh pr create --title x --body "Run setup so core.hooksPath points at guard-git/githooks"',
+    "rg -n hooksPath docs/",
+    "git log --oneline -S hooksPath",
+    "git config --get core.hooksPath",
+    "git config core.hooksPath",
+    "git config --list | grep -i hookspath",
+    "git config -f ~/.gitconfig --get core.hooksPath",
+    "rg -n hooksPath .git/config",
+  ])("[GUARD-004] allows %j, which only mentions core.hooksPath", (command) => {
+    // Kills matching the text of the whole command or of any word.
+    expect(spawnHook(command, { project: hooked() })).toMatchObject(allowed);
   });
 
   it("[GUARD-006] blocks a commit while core.hooksPath is unset, and allows other git commands", () => {
@@ -2916,6 +2942,8 @@ describe("[GUARD-005] guard-git hook: the words of an alias", () => {
     ["nv", "commit -nm y", "git nv", NO_VERIFY],
     ["quiet", "commit --no-v", "git quiet -m x", NO_VERIFY],
     ["a", "b --no-verify", "git a -m x", NO_VERIFY],
+    ["unhook", "config --unset core.hooksPath", "git unhook", HOOKS_PATH],
+    ["unhook", "config core.hooksPath /dev/null", "git unhook", HOOKS_PATH],
     ["fadd", "add -f", "git fadd -A", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
     ["fadd", "add --force", "git fadd x", "`git add --force` is not allowed (it bypasses the PDF/raw ignore rules)."],
     ["sk", "!git commit --no-verify", "git sk -m x", NO_VERIFY],
