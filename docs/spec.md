@@ -4,7 +4,7 @@ owner: goodmustache
 ---
 # guard-git
 
-guard-git is the Claude Code hook that stops a Bash command from committing a source PDF or `raw/` output, or from turning off the git hooks that refuse them. This repository is added to a host repository with `git subtree` at the fixed prefix `guard-git/` at the host's top level, so one copy is fixed, tested and tagged once and pulled into each host. Tests live in `test/` and cite the requirement IDs below as `[GUARD-NNN]`.
+guard-git is the Claude Code hook that stops a Bash command from committing a source PDF or `raw/` output, or from turning off the git hooks that refuse them. This repository is added to a host repository with `git subtree` at the fixed prefix `guard-git/` at the host's top level, so one copy is fixed, tested and tagged once and pulled into each host. It also ships the spec tooling its hosts share: the spec check, its Stop hook, and the `spec-gap-audit` skill and `spec-auditor` agent (GUARD-011 to GUARD-016). Tests live in `test/` and cite the requirement IDs below as `[GUARD-NNN]`.
 
 ## Layout
 
@@ -15,6 +15,10 @@ githooks/reference-transaction
 forbidden.mjs                 export const forbidden = (path) => ...
 log.mjs                       export escapeForLog, errorForLog
 forbidden.d.mts, log.d.mts      type declarations for the two modules
+spec-check.mjs                the spec check (GUARD-011 to GUARD-014)
+stop-spec-check.mjs           the Claude Code Stop hook (GUARD-015)
+skills/spec-gap-audit/SKILL.md  the spec-gap-audit skill (GUARD-016)
+agents/spec-auditor.md        the spec-auditor agent (GUARD-016)
 test/                         guard-git's tests
 docs/spec.md                  this spec
 ```
@@ -28,7 +32,15 @@ The host provides:
 - `scripts/repo-guard.mjs`, accepting `--staged` and `--commits <rev-args>`; the githooks run it; `--staged` reads `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, prints paths escaped and fails when git fails (GUARD-001); and it imports `forbidden` from `../guard-git/forbidden.mjs`.
 - `scripts/cli.mjs`, which re-exports `escapeForLog` and `errorForLog` from `../guard-git/log.mjs`.
 - `scripts/setup-claude.sh`, which sets `core.hooksPath` to `guard-git/githooks`.
-- `.claude/settings.json`, whose PreToolUse command runs `guard-git/guard-git.mjs`.
+- `.claude/settings.json`, whose PreToolUse command runs `guard-git/guard-git.mjs`, and whose Stop command runs `"${CLAUDE_PROJECT_DIR}/guard-git/stop-spec-check.mjs"` behind the host's hardened Bun prefix (`BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_PRELOAD` and `BUN_INSPECT_CONNECT_TO` unset; `--no-env-file`; an empty temporary file as `--config` and `--tsconfig-override`).
+- `docs/specs/*.md`, its living specs in GUARD-011's format.
+- a `package.json` script `spec:check` that runs `bun guard-git/spec-check.mjs`, with the host's `--refs` (GUARD-012); the skill and agent run it as `bun run spec:check`.
+- two committed symbolic links (mode 120000), so the skill and agent load under their own names with no install step:
+
+  | Link | Target |
+  |---|---|
+  | `.claude/skills/spec-gap-audit` | `../../guard-git/skills/spec-gap-audit` |
+  | `.claude/agents/spec-auditor.md` | `../../guard-git/agents/spec-auditor.md` |
 
 ## Requirements
 
@@ -66,10 +78,114 @@ The host provides:
 
 ### GUARD-009: failure handling
 
-- **[GUARD-009]** The hook exits 2, which blocks the tool call, with one line on stderr: `Blocked by guard-git/guard-git.mjs: ` and the reason; it exits 0 and prints nothing otherwise. A path, the `core.hooksPath` value and git's own error output are printed through `escapeForLog` (GUARD-003). Input that is not JSON with a string `tool_input.command`, an error inside the hook, and a module it can't load (`./log.mjs` or `./forbidden.mjs` beside it, missing or broken) block a command that contains `git`, printing the error through `errorForLog` as one escaped line after `guard-git failed, so this git command is blocked: `; a command without `git` still runs, so a broken module can be repaired. `guard-git.mjs` is the repository's only entry point. It imports only `node:` modules statically and loads `./log.mjs` and `./forbidden.mjs` with `import()` inside its top-level `try`, quoting errors with its own copy of `escapeForLog`'s quoting until `log.mjs` has loaded, and it catches any error from its main work at the top level (in its `if (import.meta.main)` block) and prints it through `errorForLog`. It exports `check(command, projectDir)`, `verdict(command, checker)` and `decide(input, checker)`; `decide` passes the input's `tool_input.command` to the checker, with the input's `cwd` when it has one. A variable as a command name, or a word whose literal text can complete a git name, is read as in GUARD-007.
+- **[GUARD-009]** The hook exits 2, which blocks the tool call, with one line on stderr: `Blocked by guard-git/guard-git.mjs: ` and the reason; it exits 0 and prints nothing otherwise. A path, the `core.hooksPath` value and git's own error output are printed through `escapeForLog` (GUARD-003). Input that is not JSON with a string `tool_input.command`, an error inside the hook, and a module it can't load (`./log.mjs` or `./forbidden.mjs` beside it, missing or broken) block a command that contains `git`, printing the error through `errorForLog` as one escaped line after `guard-git failed, so this git command is blocked: `; a command without `git` still runs, so a broken module can be repaired. `guard-git.mjs` is one of the repository's three entry points; `spec-check.mjs` (GUARD-012) and `stop-spec-check.mjs` (GUARD-015) are the others. It imports only `node:` modules statically and loads `./log.mjs` and `./forbidden.mjs` with `import()` inside its top-level `try`, quoting errors with its own copy of `escapeForLog`'s quoting until `log.mjs` has loaded, and it catches any error from its main work at the top level (in its `if (import.meta.main)` block) and prints it through `errorForLog`. It exports `check(command, projectDir)`, `verdict(command, checker)` and `decide(input, checker)`; `decide` passes the input's `tool_input.command` to the checker, with the input's `cwd` when it has one. A variable as a command name, or a word whose literal text can complete a git name, is read as in GUARD-007.
 
 guard-git catches mistakes, not deliberate bypasses. The local hooks are best-effort: a shell can still turn them off (through a command shadowed by a script or function of the same name (`./ls`, `ls() { … }`), a command inside a compound command in a pipe (`… | if …; then …; fi`), `eval`, `sh -c`, variables or substitutions as command names (other than before a `git` word, GUARD-007), or as git's options or subcommand on a command alone (`git $(printf config) …`; a later commit in the same input is blocked, GUARD-005), strings bash evaluates as arithmetic (`let`, `[[ -v 'a[…]' ]]`, `[[ 'a[$(…)]' -eq 1 ]]`, `declare -i n='a[…]'`), aliases, wrappers the Claude hook doesn't know (`nice`, `xargs`, `sudo`, `timeout`, …), zsh's `extendedglob` forms (`^x`, `x#`, `<->`), git's own pathspec globs (the ignore rules still apply to them), commands that change the hooks or `.git/` without naming them from outside `guard-git/` (`find`, `xargs`, scripts, `git checkout <rev> -- .`, `git restore`, `git reset --hard`; from inside `guard-git/` or `.git/` a commit after such a command in the same input is blocked, GUARD-005), a git command that doesn't make commits run with a command of its own that the hook doesn't count (`git ls-remote --upload-pack=<cmd>`, `--receive-pack=<cmd>`, `git difftool -x <cmd>`, `git grep -O<cmd>`, `git bisect run <cmd>`, or `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR`, `EDITOR` or `VISUAL`, which stay on GUARD-005's list so a commit can open its message in an editor, as in `GIT_EDITOR=<cmd> git tag -a v1`), a command earlier in the same input that moves `HEAD` or rewrites the work tree (`git switch` or `git checkout <branch>`, `git stash pop`, `git rebase`), after which a commit runs whatever hooks the new `HEAD` has, `cp`, `tee` or `mv` into `.git/`, `git mktag`, `git read-tree` or `git apply --cached`, or a checkout that writes other hook files before the branch moves, and the hook runs its own git reads with only `PATH` and `HOME`, so a `GIT_*` variable set in Claude's own environment, such as `GIT_DIR` or `GIT_CONFIG_*`, is outside what it checks). The host CI's per-commit repo-guard is the gate.
 
 ### GUARD-010: the spec and code checks
 
-- **[GUARD-010]** The spec traceability check fails when an ID that a test under `test/` cites as `[GUARD-NNN]` is not defined by a `- **[GUARD-NNN]**` bullet in `docs/spec.md`, when an ID is defined twice, or when a defined ID is cited by no test. Code scans read every `.mjs`, `githooks/*` and `test/**/*.ts`, and fail when: a regular expression is built from text (a `RegExp(` argument, or a `match`, `matchAll` or `search` argument, that is not a literal, an all-caps `const` holding one, or the `source` of a constant regex literal; no escaping helper is trusted, and a hand-written escape or a one-pass removal of a tag, link or comment is flagged); a child process of a test or a fixture is started without an `env` option built by name (`testEnv(...)` or an object literal), the whole of `process.env` or `process` is used as a value, or Bun is started without `--no-env-file`; code outside the tests reads an environment variable other than `guard-git.mjs`'s `CLAUDE_PROJECT_DIR`, `HOME` and `PATH`, or a fixture's other than `repo-guard.mjs`'s `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `HOME` and `PATH`; a file other than `README.md` names the old hook directories `.git` + `hooks` or `.claude/` + `hooks`; or `forbidden.mjs` or `log.mjs` imports anything.
+- **[GUARD-010]** The spec traceability check fails when an ID that a test under `test/` cites as `[GUARD-NNN]` is not defined by a `- **[GUARD-NNN]**` bullet in `docs/spec.md`, when an ID is defined twice, or when a defined ID is cited by no test. Code scans read every `.mjs`, `githooks/*` and `test/**/*.ts`, and fail when: a regular expression is built from text (a `RegExp(` argument, or a `match`, `matchAll` or `search` argument, that is not a literal, an all-caps `const` holding one, or the `source` of a constant regex literal; no escaping helper is trusted, and a hand-written escape or a one-pass removal of a tag, link or comment is flagged); a child process of a test or a fixture is started without an `env` option built by name (`testEnv(...)` or an object literal), the whole of `process.env` or `process` is used as a value, or Bun is started without `--no-env-file`; code outside the tests reads an environment variable other than `guard-git.mjs`'s `CLAUDE_PROJECT_DIR`, `HOME` and `PATH`, `stop-spec-check.mjs`'s `CLAUDE_PROJECT_DIR`, `DO_NOT_TRACK`, `HOME` and `PATH`, or a fixture's other than `repo-guard.mjs`'s `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `HOME` and `PATH`; a file other than `README.md` names the old hook directories `.git` + `hooks` or `.claude/` + `hooks`; or `forbidden.mjs` or `log.mjs` imports anything.
+
+### GUARD-011: the spec check's rules
+
+- **[GUARD-011]** `spec-check.mjs` (`guard-git/spec-check.mjs` in a host) checks that requirement definitions and test citations agree. It runs in the current directory, the root; it resolves each relative path it takes against the root and prints paths relative to it.
+  - **ID:** `[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3}` followed by no ASCII letter or digit (`(?![0-9A-Za-z])`). `RULESET-003` and `CHAR-BUILD-012` are IDs; `ISO-8601` is not.
+  - **Definition files:** `--specs` when it is a file; when it is a directory, every `.md` under it except files named `README.md`.
+  - **Definition:** a line of a definition file, outside a code fence, matching `^\s*[-*]\s+\*\*\[<ID>\]\*\*`.
+  - **Status:** a definition file's front-matter `status:` value (front matter: the lines between a first line `---` and the next `---`). `implemented` is implemented; any other value, or none, is draft.
+  - **Citation:** `[<ID>]` anywhere in a test file. Test files: files under the root whose name matches `\.(test|spec)\.[cm]?[jt]sx?$`, `^test_.*\.py$` or `_test\.(py|go)$`.
+  - **Walks:** every directory walk skips directories named `node_modules`, `.git`, `dist`, `build`, `.svelte-kit`, `gen`, `.venv`, `raw`, `.cache` or `coverage`, and the `--skip` directory; it does not follow symbolic links.
+  - **Rules** (message shapes; `<files>` is a comma-separated list):
+
+    | Case | Result |
+    |---|---|
+    | an ID defined on two lines of the definition files | ERROR `<ID> is defined twice (<file>, <file>)` |
+    | a cited ID that no definition file defines | ERROR `<ID> is referenced by <files> but not defined in any spec` |
+    | a defined ID no test cites, in an implemented file | ERROR `<ID> (<file>) has no test` |
+    | a defined ID no test cites, in a draft file | warn `<ID> (<file>) has no test` |
+
+  - The `--guard-spec` file's definitions satisfy only bare references (GUARD-013). They never satisfy a citation and are never checked for citations or duplicates.
+
+### GUARD-012: the spec check's options and output
+
+- **[GUARD-012]** spec-check takes these options, each at most once except `--sibling`:
+
+  | Option | Default | Effect |
+  |---|---|---|
+  | `--specs <dir\|file>` | `docs/specs` | the definition files (GUARD-011); every `.md` under it, `README.md` included, is reference-checked (GUARD-013) |
+  | `--refs <path>...` | none | every following argument up to the next option; each a file, or a directory standing for every `.md` under it; reference-checked only, defining nothing |
+  | `--skip <dir>` | `guard-git` | the directory every walk skips; `none` skips no extra directory |
+  | `--guard-spec <file>` | `guard-git/docs/spec.md` | the file whose definitions satisfy bare references; a missing file defines nothing |
+  | `--sibling <repo>=<dir>` | none | repeatable; resolves cross-repo URLs to `<repo>` against `<dir>` (GUARD-013) |
+  | `--quiet` | off | print only ERROR lines |
+
+  - A `--specs` or `--refs` path that does not exist is an ERROR `<path> does not exist`.
+  - **Output**, on stdout in this order: unless `--quiet`, `spec-check: <n> requirement(s), <m> referenced by tests` (`<n>` local definitions, `<m>` distinct cited IDs) and one `  warn  <message>` line per warning; then one `  ERROR <message>` line per error.
+  - **Exit status:**
+
+    | Status | When |
+    |---|---|
+    | 0 | no ERROR |
+    | 1 | an ERROR, or spec-check itself fails |
+    | 2 | a usage error: an unknown option, an option without its value, a repeated single option, a `--sibling` value that is not `<repo>=<dir>` with both parts non-empty, or a positional argument (an unknown option) |
+
+  - A usage error or a failure prints one line on stderr, `spec-check: ` and the message through `errorForLog`. spec-check sets `process.exitCode` rather than calling `process.exit`.
+  - Every ID, path, link destination, URL and repo name in a message is printed through `escapeForLog` (GUARD-003).
+  - **Loading:** it imports only `node:` modules statically and loads `./log.mjs` (beside itself) with `import()` inside its top-level `try`, quoting errors with its own copy of `escapeForLog`'s quoting until `log.mjs` has loaded; a missing or broken `./log.mjs` is a failure (exit 1).
+
+### GUARD-013: the spec check's references
+
+- **[GUARD-013]** spec-check checks the references in every reference-checked file (GUARD-012). It ignores text in code spans, code fences and `~~...~~` strikethrough. Citations in code comments are not checked.
+  - **Links:** inline `[text](dest)` or `[text](dest "title")`. `dest` is split at its first `#` into a path and an anchor, each percent-decoded. Only these are checked:
+
+    | Link | Resolved against |
+    |---|---|
+    | a relative path ending in `.md` (no URL scheme, not starting with `//`) | the linking file's directory; a path starting with `/`, the root |
+    | `#<anchor>` alone | the linking file |
+    | `https://github.com/goodmustache/<repo>/blob/main/<path>` with `<path>` ending in `.md` | `<dir>/<path>`, given `--sibling <repo>=<dir>`; else unresolved |
+
+  - **Heading slug:** an ATX heading's (`#` to `######`, outside a code fence) text with backticks removed, lowercased, with every character other than a letter, digit, space, `-` or `_` removed and each space replaced by `-`; the n-th repeat of a slug in one file gets `-<n>`.
+  - **Bare ID:** an ID (GUARD-011) outside ignored text, link text and link destinations. It resolves against local definitions first, then the `--guard-spec` file. IDs of another repository are written as cross-repo links.
+  - **Results**, each message prefixed `<file>:<line>: ` (the 1-based line where the link or ID starts):
+
+    | Case | Result |
+    |---|---|
+    | a resolved link whose file does not exist | ERROR `link to <dest>: no such file` |
+    | a resolved link whose anchor is no heading slug of its file | ERROR `link to <dest>: no heading #<anchor>` |
+    | a resolved link whose text names an ID its file does not define (GUARD-011's definition line, in any file name) | ERROR `link text names <ID>, which <dest> does not define` |
+    | a bare ID defined neither locally nor in the `--guard-spec` file | ERROR `<ID> is not defined here or in <guard-spec>` |
+    | an unresolved cross-repo URL | warn `<url> is unverified: no --sibling for <repo>` |
+
+### GUARD-014: the requirement size budget
+
+- **[GUARD-014]** spec-check warns, and never fails, when a local requirement exceeds 800 words: warn `<ID> (<file>) has <n> words, over the 800-word budget`. A requirement runs from its definition line to the line before the next definition line, the next ATX heading outside a code fence, or the end of its file. A word is a maximal run of non-whitespace characters, the `- **[<ID>]**` marker included.
+
+### GUARD-015: the Stop hook
+
+- **[GUARD-015]** `stop-spec-check.mjs` (`guard-git/stop-spec-check.mjs` in a host) is a Claude Code Stop hook that reports a failing spec check to Claude and never blocks stopping.
+  - It reads JSON from stdin. When `stop_hook_active` is `true` it exits 0 with no output and runs nothing, not even loading `./log.mjs`; input that is not JSON is ignored and the check runs.
+  - It runs `./spec-check.mjs` (beside itself) with its own arguments (`process.argv.slice(2)`, the host's Stop command repeating `spec:check`'s options, such as `--refs CLAUDE.md docs/versioning.md`) and then `--quiet`, in `CLAUDE_PROJECT_DIR` (else, when it is unset or empty, the current directory), as `process.execPath --no-env-file --config=<f> --tsconfig-override=<f> <spec-check> <arguments> --quiet`, where `<f>` is an empty file in a new temporary directory outside the tree, removed afterwards. The child's environment holds only `PATH`, `HOME` and, when set, `DO_NOT_TRACK`.
+  - spec-check exits 0: no output, exit 0.
+  - spec-check exits non-zero or is killed: stdout is one JSON object `{"systemMessage": <text>}`, `<text>` being `spec:check is failing — specs and tests are out of sync. Run the spec-gap-audit skill.`, a line break, and the first 15 lines of the child's trimmed stdout and stderr; exit 0.
+  - Any error (spawn failure, a missing or broken `./log.mjs`) prints one line on stderr, `stop-spec-check: ` and the error through `errorForLog`, and exits 1, which Claude Code shows without blocking. It never exits 2.
+  - Loading is as in GUARD-012. Its environment reads are `CLAUDE_PROJECT_DIR`, `DO_NOT_TRACK`, `HOME` and `PATH` (GUARD-010).
+
+### GUARD-016: the spec-gap-audit skill and spec-auditor agent
+
+- **[GUARD-016]** `skills/spec-gap-audit/SKILL.md` and `agents/spec-auditor.md` are content-only files a host loads through its symbolic links (Host contract). Neither names a `.claude/` path or `scripts/spec-check.mjs`; both run the spec check as `bun run spec:check`.
+
+  | File | Front matter |
+  |---|---|
+  | skill | `name: spec-gap-audit`; a `description` saying it audits the branch for gaps between `docs/specs` and the code and tests, for use before finishing a feature or bug fix, before opening a PR, or when asked whether specs and code agree; `allowed-tools: Read Grep Glob Bash(git diff *) Bash(git log *) Bash(git status *) Bash(git show *) Bash(git ls-files *) Bash(bun run spec:check) Bash(bun run spec:check *)` |
+  | agent | `name: spec-auditor`; a `description` saying it is a read-only auditor of the branch against `docs/specs`, used proactively after a feature or bug fix and before opening a PR; `tools: Read, Grep, Glob, Bash`; `model: sonnet`; `skills: spec-gap-audit` |
+
+  - **Skill steps:** the specs are `docs/specs/*.md`, or the spec file the host names (guard-git: `docs/spec.md`).
+    1. Collect the change: `git diff --stat origin/main...HEAD` and `git diff origin/main...HEAD`; with uncommitted changes, also `git status` and `git diff`.
+    2. Run `bun run spec:check`; record every ERROR and warning.
+    3. For each changed source file (not tests or docs), list each changed behaviour in one line and the IDs in the specs that describe it.
+    4. For each requirement (each changed one, in a branch audit), compare the assertions of its citing tests with its distinct facts and list each fact no assertion checks, probing by keyword across the whole test directory. An index parent of a split requirement keeps at least one citing test; its children's facts are cited by the child ID, not the parent.
+    5. For each cross-repo reference, read the target requirement and confirm it states the cited fact, following an index parent to its children.
+    6. Classify each gap as: Unspecced behaviour, Spec drift, Untested requirement, Cited, not checked, Mis-tagged citation, Orphan spec change (acceptable only if purely editorial), Stale ID, Broken reference (a GUARD-013 ERROR, or a reference whose target doesn't state the cited fact), or Design doc mismatch (a `docs/superpowers/specs/*-design.md` promised a requirement the living specs lack).
+    7. Report a table `Gap type | File/ID | Evidence | Suggested fix` and end with the verdict `IN SYNC` or `GAPS FOUND (n)`.
+  - The skill edits no file; it proposes spec text for unspecced behaviour. The agent and skill return the report as text unless the caller names an output path.
+  - **Agent body:** it never edits files; it follows the `spec-gap-audit` skill, named as a skill and not by path, after reading `docs/specs/README.md`, or the spec file the host names when there is none; its Bash use is limited to `git diff`, `git log`, `git status`, `git show`, `git ls-files` and `bun run spec:check`; each gap gives the file and line, the ID or a proposed new ID, and proposed wording in the spec bullet format; it ends with `IN SYNC` or `GAPS FOUND (n)`.
