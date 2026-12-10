@@ -102,7 +102,7 @@ describe("the Stop hook [GUARD-015]", () => {
 
   it.each([
     ["DO_NOT_TRACK set", { DO_NOT_TRACK: "1" }, ["DO_NOT_TRACK", "HOME", "PATH"]],
-    ["DO_NOT_TRACK unset", {}, ["HOME", "PATH"]],
+    ["DO_NOT_TRACK unset", { DO_NOT_TRACK: undefined }, ["HOME", "PATH"]],
   ])("[GUARD-015] gives the check only PATH, HOME and DO_NOT_TRACK when set (%s)", (_name, extra, names) => {
     const dir = hookDir('console.log(JSON.stringify(Object.keys(process.env).sort()));\nprocess.exitCode = 1;\n');
     const env = { CLAUDE_PROJECT_DIR: tempDir("stop-project-"), HOME: "/nonexistent-home", BUN_OPTIONS: "--smol", SECRET_TOKEN: "s", ...extra };
