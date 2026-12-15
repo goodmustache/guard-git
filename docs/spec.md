@@ -357,3 +357,10 @@ The host provides:
     8. Report a table `Gap type | Severity | File:line | ID | Evidence | Suggested fix`, with Severity one of Critical, Important or Minor; the table may be long. End with the verdict `IN SYNC` or `GAPS FOUND (n)`, with the counts by severity.
   - The skill edits no file; it proposes spec text for unspecced behaviour. The agent and skill return the report as text unless the caller names an output path.
   - **Agent body:** it never edits files; it follows the `spec-gap-audit` skill, named as a skill and not by path, after reading `docs/specs/README.md`, or the spec file the host names when there is none; its Bash use is limited to `git diff`, `git log`, `git status`, `git show`, `git ls-files` and `bun run spec:check`; each gap gives the file and line, its severity, the ID or a proposed new ID, and proposed wording in the spec bullet format; it ends with `IN SYNC` or `GAPS FOUND (n)` and the counts by severity; it follows the skill's base-ref handling and its full-audit mode.
+
+### GUARD-030: Dependabot
+
+- **[GUARD-030]** `.github/dependabot.yml` asks Dependabot for version updates of two ecosystems, `bun` (`package.json` and `bun.lock`) and `github-actions` (`.github/workflows`), each with `directory: /`, weekly, with a 7-day cooldown and the commit prefixes `deps` and `ci`. The file is printable ASCII.
+  - Bun updates come in two groups: `oxlint` (exactly `oxlint` and `oxlint-tsgolint`, majors included), then `bun-minor-and-patch` (every other minor and patch update). Dependabot runs groups in file order and skips a dependency an earlier group handled, so `oxlint` comes first; a wildcard group would lose its dependencies to the pattern-less group, which counts as more specific, so group patterns are exact names of `package.json` dependencies. Actions get one group, `actions-minor-and-patch`. Every other major comes as its own PR.
+  - It ignores nothing. Dependabot doesn't update the Bun version in `ci.yml` or `packageManager`.
+  - Hosts take the updates with a subtree pull; Dependabot reads only a repository's top-level `.github`, so the file does nothing in a host's `guard-git/`.
