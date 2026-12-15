@@ -364,3 +364,13 @@ The host provides:
   - Bun updates come in two groups: `oxlint` (exactly `oxlint` and `oxlint-tsgolint`, majors included), then `bun-minor-and-patch` (every other minor and patch update). Dependabot runs groups in file order and skips a dependency an earlier group handled, so `oxlint` comes first; a wildcard group would lose its dependencies to the pattern-less group, which counts as more specific, so group patterns are exact names of `package.json` dependencies. Actions get one group, `actions-minor-and-patch`. Every other major comes as its own PR.
   - It ignores nothing. Dependabot doesn't update the Bun version in `ci.yml` or `packageManager`.
   - Hosts take the updates with a subtree pull; Dependabot reads only a repository's top-level `.github`, so the file does nothing in a host's `guard-git/`.
+
+### GUARD-031: CodeQL
+
+- **[GUARD-031]** `.github/workflows/codeql.yml` runs CodeQL code scanning on pushes to `main`, on every pull request and once a week, in place of GitHub's default setup, which analyses no commit Dependabot wrote.
+  - One job, `analyze`, runs per language in a matrix, `actions` and `javascript-typescript`, named `Analyze (<language>)`, with `fail-fast: false`, on `ubuntu-latest` with a 30-minute timeout.
+  - The languages, `build-mode: none` and the categories `/language:<language>` are the ones default setup used, so existing alerts carry over.
+  - The workflow's permissions are `contents: read`; the job's are `actions: read`, `contents: read` and `security-events: write`. That grant is explicit, so the read-only token of a Dependabot PR can upload results.
+  - Its steps are `actions/checkout@v7` with `persist-credentials: false`, then `github/codeql-action/init@v4` and `github/codeql-action/analyze@v4`. It sets `DO_NOT_TRACK: "1"` and is printable ASCII. It has no other workflow or job keys, so no `if`, `env`, `concurrency` or `continue-on-error`.
+  - Repository settings, which no test here checks: default setup is off, and the ruleset requires the checks `Analyze (actions)` and `Analyze (javascript-typescript)`.
+  - Hosts take the file with a subtree pull; GitHub runs only a repository's top-level `.github/workflows`, so it does nothing in a host's `guard-git/`, and each host runs its own code scanning.
