@@ -35,6 +35,7 @@ The host provides:
 - `.claude/settings.json`: PreToolUse runs `guard-git/guard-git.mjs`; Stop runs `"${CLAUDE_PROJECT_DIR}/guard-git/stop-spec-check.mjs"` behind the host's hardened Bun prefix (`BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_PRELOAD`, `BUN_INSPECT_CONNECT_TO` unset; `--no-env-file`; an empty temporary file as `--config` and `--tsconfig-override`), followed by `spec:check`'s options.
 - `docs/specs/*.md` (or the spec file the host names), its living specs in GUARD-011's format.
 - a `package.json` script `spec:check` running `bun guard-git/spec-check.mjs` with the host's options, such as `--refs` (GUARD-012); the skill and agent run it as `bun run spec:check`. The Stop command repeats those options after the hook's path, so the hook checks what `spec:check` checks (GUARD-015).
+- a `bunfig.toml` whose `[fmt].ignorePatterns` names `guard-git/` (GUARD-032), so `bun fmt` leaves the subtree as released.
 - two committed symbolic links (mode 120000), so the skill and agent load under their own names with no install step:
 
   | Link | Target |
@@ -374,3 +375,11 @@ The host provides:
   - Its steps are `actions/checkout@v7` with `persist-credentials: false`, then `github/codeql-action/init@v4` and `github/codeql-action/analyze@v4`. It sets `DO_NOT_TRACK: "1"` and is printable ASCII. It has no other workflow or job keys, so no `if`, `env`, `concurrency` or `continue-on-error`.
   - Repository settings, which no test here checks: default setup is off, and the ruleset requires the checks `Analyze (actions)` and `Analyze (javascript-typescript)`.
   - Hosts take the file with a subtree pull; GitHub runs only a repository's top-level `.github/workflows`, so it does nothing in a host's `guard-git/`, and each host runs its own code scanning.
+
+### GUARD-032: formatting
+
+- **[GUARD-032]** `bun run lint` runs `oxlint --type-aware` and then `bun fmt --check`, and `bun run format` runs `bun fmt`, then `oxlint --type-aware --fix`, then `bun fmt` again. `format` applies Oxlint's automatic fixes, not every fix for what Oxlint reports. The first `bun fmt` formats the tree even when a lint error stops the chain, because Oxlint exits 1 before a later step runs. The last one keeps a fixer's edit from leaving a file unformatted, so `bun run lint` passes after `format`. The script is not named `fmt`, because `bun fmt` would run a script of that name instead of formatting.
+  - `bun fmt` is the formatter of the Bun version `packageManager` pins. `bunfig.toml`'s `[fmt]` sets only `ignorePatterns`, empty here, so Bun's defaults apply. CI's `bun-version` equals that pin, because the formatter's output depends on the exact Bun version.
+  - No `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.editorconfig`, `.oxfmtrc*` or `oxfmt.config.*` file exists at any depth, and no `package.json` has a `prettier` key: `bun fmt` reads them. A Prettier, oxfmt or EditorConfig file or a `prettier` key would override Bun's formatting defaults (width 80, two-space indent), and a `.prettierignore` would change which files it formats. No `package.json` dependency section (`dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`) names a formatter (`prettier`, `prettier-*`, `@prettier/*` or `oxfmt`): Bun brings its formatter.
+  - CI's `check` job runs `bun run lint`, so an unformatted file fails the build.
+  - Hosts add `guard-git/` to their own `[fmt].ignorePatterns` (see the host contract), because the subtree changes only through this repository and a subtree pull. No test here checks it.

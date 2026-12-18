@@ -9,7 +9,8 @@
   },
   "scripts": {
     "test": "bun --bun vitest run",
-    "lint": "oxlint --type-aware",
+    "lint": "oxlint --type-aware && bun fmt --check",
+    "format": "bun fmt && oxlint --type-aware --fix && bun fmt",
     "typecheck": "tsrs --noEmit -p tsconfig.json",
     "spec:check": "bun spec-check.mjs --specs docs/spec.md --skip none --refs README.md"
   },
