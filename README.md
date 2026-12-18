@@ -19,9 +19,9 @@ The host provides:
 - a `bunfig.toml` whose `[fmt].ignorePatterns` names `guard-git/`, so `bun fmt` leaves the subtree as released.
 - two committed symbolic links, so the skill and agent load under their own names with no install step:
 
-  | Link | Target |
-  |---|---|
-  | `.claude/skills/spec-gap-audit` | `../../guard-git/skills/spec-gap-audit` |
+  | Link                             | Target                                   |
+  | -------------------------------- | ---------------------------------------- |
+  | `.claude/skills/spec-gap-audit`  | `../../guard-git/skills/spec-gap-audit`  |
   | `.claude/agents/spec-auditor.md` | `../../guard-git/agents/spec-auditor.md` |
 
 ## Adding and pulling
