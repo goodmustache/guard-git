@@ -16,11 +16,12 @@ The host provides:
 - `.claude/settings.json`, whose PreToolUse command runs `guard-git/guard-git.mjs`, and whose Stop command runs `"${CLAUDE_PROJECT_DIR}/guard-git/stop-spec-check.mjs"` behind the host's hardened Bun prefix (`BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_PRELOAD` and `BUN_INSPECT_CONNECT_TO` unset; `--no-env-file`; an empty temporary file as `--config` and `--tsconfig-override`), followed by the options of `spec:check`, which the hook passes to the spec check.
 - `docs/specs/*.md` (or the spec file the host names), its living specs: requirements are bullets that start with `**[ID]**`, and tests cite them as `[ID]`.
 - a `package.json` script `spec:check` that runs `bun guard-git/spec-check.mjs`, with the host's options, such as `--refs`. The skill and agent run it as `bun run spec:check`. The Stop command repeats the same options, so the hook checks what `spec:check` checks.
+- a `bunfig.toml` whose `[fmt].ignorePatterns` names `guard-git/`, so `bun fmt` leaves the subtree as released.
 - two committed symbolic links, so the skill and agent load under their own names with no install step:
 
-  | Link | Target |
-  |---|---|
-  | `.claude/skills/spec-gap-audit` | `../../guard-git/skills/spec-gap-audit` |
+  | Link                             | Target                                   |
+  | -------------------------------- | ---------------------------------------- |
+  | `.claude/skills/spec-gap-audit`  | `../../guard-git/skills/spec-gap-audit`  |
   | `.claude/agents/spec-auditor.md` | `../../guard-git/agents/spec-auditor.md` |
 
 ## Adding and pulling
