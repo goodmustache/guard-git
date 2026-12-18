@@ -361,7 +361,7 @@ The host provides:
 ### GUARD-030: Dependabot
 
 - **[GUARD-030]** `.github/dependabot.yml` asks Dependabot for version updates of two ecosystems, `bun` (`package.json` and `bun.lock`) and `github-actions` (`.github/workflows`), each with `directory: /`, weekly, with a 7-day cooldown and the commit prefixes `deps` and `ci`. The file is printable ASCII.
-  - Bun updates come in two groups: `oxlint` (exactly `oxlint` and `oxlint-tsgolint`, majors included), then `bun-minor-and-patch` (every other minor and patch update). Dependabot runs groups in file order and skips a dependency an earlier group handled, so `oxlint` comes first; a wildcard group would lose its dependencies to the pattern-less group, which counts as more specific, so group patterns are exact names of `package.json` dependencies. Actions get one group, `actions-minor-and-patch`. Every other major comes as its own PR.
+  - Bun updates come in two groups: `oxlint` (exactly `oxlint` and `tsrs`, which supplies the type checker and the type-aware linter Oxlint runs, majors included), then `bun-minor-and-patch` (every other minor and patch update). Dependabot runs groups in file order and skips a dependency an earlier group handled, so `oxlint` comes first; a wildcard group would lose its dependencies to the pattern-less group, which counts as more specific, so group patterns are exact names of `package.json` dependencies. Actions get one group, `actions-minor-and-patch`. Every other major comes as its own PR.
   - It ignores nothing. Dependabot doesn't update the Bun version in `ci.yml` or `packageManager`.
   - Hosts take the updates with a subtree pull; Dependabot reads only a repository's top-level `.github`, so the file does nothing in a host's `guard-git/`.
 
