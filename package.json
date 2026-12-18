@@ -15,7 +15,7 @@
     "spec:check": "bun spec-check.mjs --specs docs/spec.md --skip none --refs README.md"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "oxlint": "1.97.0",
     "tsrs": "7.1.0-rc.5",
     "vitest": "5.1.2"
