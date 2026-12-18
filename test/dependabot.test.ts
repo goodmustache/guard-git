@@ -55,7 +55,7 @@ describe("Dependabot [GUARD-030]", () => {
 
   it("[GUARD-030] groups oxlint by exact name with majors, then every other minor and patch update", () => {
     expect(entry("bun")?.groups).toEqual({
-      oxlint: { patterns: ["oxlint", "oxlint-tsgolint"], "update-types": ["major", "minor", "patch"] },
+      oxlint: { patterns: ["oxlint", "tsrs"], "update-types": ["major", "minor", "patch"] },
       "bun-minor-and-patch": { "update-types": ["minor", "patch"] },
     });
     expect(Object.keys(entry("bun")?.groups ?? {})).toEqual(["oxlint", "bun-minor-and-patch"]);

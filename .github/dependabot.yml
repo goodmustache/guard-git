@@ -11,11 +11,12 @@ updates:
     commit-message:
       prefix: deps
     groups:
-      # Groups run in file order and a dependency handled by one is skipped by the later ones, so oxlint and its
-      # type-aware linter, which move together, come before the catch-all. A wildcard group would never apply: the
-      # pattern-less catch-all counts as more specific and takes its dependencies, so groups name exact packages.
+      # Groups run in file order and a dependency handled by one is skipped by the later ones, so oxlint and tsrs,
+      # which supplies the type checker and the type-aware linter oxlint runs and moves with it, come before the
+      # catch-all. A wildcard group would never apply: the pattern-less catch-all counts as more specific and takes
+      # its dependencies, so groups name exact packages.
       oxlint:
-        patterns: [oxlint, oxlint-tsgolint]
+        patterns: [oxlint, tsrs]
         update-types: [major, minor, patch]
       bun-minor-and-patch:
         update-types: [minor, patch]
