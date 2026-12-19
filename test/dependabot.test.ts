@@ -16,6 +16,7 @@ interface Update {
   schedule: { interval: string };
   cooldown: { "default-days": number };
   "commit-message": { prefix: string };
+  assignees?: string[];
   groups: Record<string, Group>;
   ignore?: unknown;
 }
@@ -65,6 +66,13 @@ describe("Dependabot [GUARD-030]", () => {
       prefix: "ci",
     });
   });
+
+  it.each(["bun", "github-actions"])(
+    "[GUARD-030] assigns %s update PRs to XenoPhex",
+    (ecosystem) => {
+      expect(entry(ecosystem)?.assignees).toEqual(["XenoPhex"]);
+    },
+  );
 
   it("[GUARD-030] groups oxlint by exact name with majors, then every other minor and patch update", () => {
     expect(entry("bun")?.groups).toEqual({

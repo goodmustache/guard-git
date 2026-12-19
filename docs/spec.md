@@ -365,6 +365,7 @@ The host provides:
 - **[GUARD-030]** `.github/dependabot.yml` asks Dependabot for version updates of two ecosystems, `bun` (`package.json` and `bun.lock`) and `github-actions` (`.github/workflows`), each with `directory: /`, weekly, with a 7-day cooldown and the commit prefixes `deps` and `ci`. The file is printable ASCII.
   - Bun updates come in two groups: `oxlint` (exactly `oxlint` and `tsrs`, which supplies the type checker and the type-aware linter Oxlint runs, majors included), then `bun-minor-and-patch` (every other minor and patch update). Dependabot runs groups in file order and skips a dependency an earlier group handled, so `oxlint` comes first; a wildcard group would lose its dependencies to the pattern-less group, which counts as more specific, so group patterns are exact names of `package.json` dependencies. Actions get one group, `actions-minor-and-patch`. Every other major comes as its own PR.
   - It ignores nothing. Dependabot doesn't update the Bun version in `ci.yml` or `packageManager`.
+  - Both entries set `assignees: [XenoPhex]`, so every Dependabot PR is assigned to XenoPhex.
   - Hosts take the updates with a subtree pull; Dependabot reads only a repository's top-level `.github`, so the file does nothing in a host's `guard-git/`.
 
 ### GUARD-031: CodeQL
@@ -384,3 +385,8 @@ The host provides:
   - No `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.editorconfig`, `.oxfmtrc*` or `oxfmt.config.*` file exists at any depth, and no `package.json` has a `prettier` key: `bun fmt` reads them. A Prettier, oxfmt or EditorConfig file or a `prettier` key would override Bun's formatting defaults (width 80, two-space indent), and a `.prettierignore` would change which files it formats. No `package.json` dependency section (`dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`) names a formatter (`prettier`, `prettier-*`, `@prettier/*` or `oxfmt`): Bun brings its formatter.
   - CI's `check` job runs `bun run lint`, so an unformatted file fails the build.
   - Hosts add `guard-git/` to their own `[fmt].ignorePatterns` (see the host contract), because the subtree changes only through this repository and a subtree pull. No test here checks it.
+
+### GUARD-033: code owners
+
+- **[GUARD-033]** `.github/CODEOWNERS` has one rule, `* @XenoPhex`; other lines are comments or blank. So GitHub asks XenoPhex to review every pull request someone else opens; it never asks an author to review their own. The `main` ruleset doesn't require code-owner review, so the file blocks no merge. There is no `CODEOWNERS` at the root or in `docs/`, which `.github/CODEOWNERS` would silently override. The file is printable ASCII.
+  - Like `dependabot.yml` (GUARD-030), it does nothing in a host's `guard-git/`: GitHub reads only a repository's top-level `.github`, root and `docs`. Each host has its own.
