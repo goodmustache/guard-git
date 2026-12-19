@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// The spec-gap-audit skill and the spec-auditor agent (GUARD-016).
-import { readFileSync } from "node:fs";
+// The spec-gap-audit skill and the spec-auditor agent (GUARD-016), and the workflow agents (GUARD-034).
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { root } from "./helpers/repo.ts";
@@ -175,6 +175,145 @@ describe("both files [GUARD-016]", () => {
       expect(text).not.toContain(".claude/");
       expect(text).not.toContain("spec-check.mjs");
       expect(text).toContain("bun run spec:check");
+    },
+  );
+});
+
+const READ_ONLY_TOOLS = "Read, Grep, Glob, Bash, Write";
+const REVIEW_TOOLS = "Read, Grep, Glob, LSP, Bash, Write";
+const BASE_KEYS = [
+  "name",
+  "description",
+  "model",
+  "maxTurns",
+  "effort",
+  "color",
+];
+const CACHE_KEYS = ["experimental", "  cacheTtl"];
+const REPORT_ONLY = "Write your report only to the report file you are given.";
+const WORKFLOW_AGENTS = [
+  {
+    name: "corpus-runner",
+    keys: ["tools", "autoCompactWindow", "omitClaudeMd"],
+    job: "Runs extraction, corpus, PDF and test commands",
+    model: "sonnet",
+    effort: "low",
+    maxTurns: "120",
+    tools: READ_ONLY_TOOLS,
+    rules: [
+      "you never edit code",
+      "Write details to the report file you are given.",
+      "Never commit `raw/`",
+      "Never scan Starfinder PDFs in a Supplement folder.",
+      "For Society scenarios, extract only pages with a Chronicle Code.",
+    ],
+  },
+  {
+    name: "fix-wave",
+    keys: ["autoCompactWindow"],
+    job: "Fixes one group of related review findings",
+    model: "sonnet",
+    effort: "medium",
+    maxTurns: "80",
+    rules: [
+      "Don't dispatch subagents",
+      "Never push",
+      "Add a failing test before each behavior fix",
+    ],
+  },
+  {
+    name: "implementer",
+    keys: ["disallowedTools", "autoCompactWindow"],
+    job: "Implements one planned task",
+    model: "sonnet",
+    effort: "medium",
+    maxTurns: "90",
+    disallowedTools: "Agent",
+    rules: [
+      "Don't dispatch subagents",
+      "Never push",
+      "Write a failing test before each behavior change",
+    ],
+  },
+  {
+    name: "reviewer",
+    keys: ["tools", ...CACHE_KEYS],
+    job: "whole-branch, plan and design reviews",
+    model: "opus",
+    effort: "high",
+    maxTurns: "60",
+    tools: REVIEW_TOOLS,
+    rules: [
+      REPORT_ONLY,
+      "you never edit code",
+      "Report only findings backed by evidence",
+    ],
+  },
+  {
+    name: "rules-reviewer",
+    keys: ["tools", ...CACHE_KEYS],
+    job: "checks a design or document against the rulebooks",
+    model: "sonnet",
+    effort: "high",
+    maxTurns: "60",
+    tools: READ_ONLY_TOOLS,
+    rules: [
+      REPORT_ONLY,
+      "you never edit the document",
+      "Report only findings backed by that evidence",
+      "Never open Starfinder PDFs in a Supplement folder, and use only Chronicle pages from Society scenarios.",
+    ],
+  },
+  {
+    name: "task-reviewer",
+    keys: ["tools", ...CACHE_KEYS],
+    job: "a single task's diff",
+    model: "sonnet",
+    effort: "medium",
+    maxTurns: "60",
+    tools: REVIEW_TOOLS,
+    rules: [
+      REPORT_ONLY,
+      "you never edit code",
+      "Report only findings backed by evidence",
+    ],
+  },
+];
+
+describe("the workflow agents [GUARD-034]", () => {
+  it("[GUARD-034] agents/ holds exactly the spec-auditor and the workflow agents", () => {
+    expect(readdirSync(join(root, "agents")).sort()).toEqual(
+      ["spec-auditor", ...WORKFLOW_AGENTS.map((a) => a.name)]
+        .map((n) => `${n}.md`)
+        .sort(),
+    );
+  });
+
+  it.each(WORKFLOW_AGENTS)(
+    "[GUARD-034] $name has its front matter and rules, and names no .claude/ or home path",
+    (agent) => {
+      const file = `agents/${agent.name}.md`;
+      const { meta, body } = split(file);
+      expect(meta["name"]).toBe(agent.name);
+      expect(Object.keys(meta).sort()).toEqual(
+        [...BASE_KEYS, ...agent.keys].sort(),
+      );
+      expect(meta["description"]).toContain(agent.job);
+      expect(meta["model"]).toBe(agent.model);
+      expect(meta["effort"]).toBe(agent.effort);
+      expect(meta["maxTurns"]).toBe(agent.maxTurns);
+      expect(meta["tools"]).toBe(agent.tools);
+      expect(meta["disallowedTools"]).toBe(agent.disallowedTools);
+      for (const rule of agent.rules) expect(body, rule).toContain(rule);
+      const last = body.trimEnd().split("\n").at(-1);
+      expect(last).toMatch(/^- Reply with .*report file/);
+      if (meta["omitClaudeMd"] !== undefined)
+        expect(meta["omitClaudeMd"]).toBe("true");
+      if (meta["  cacheTtl"] !== undefined)
+        expect(meta["  cacheTtl"]).toBe("1h");
+      const text = readFileSync(join(root, file), "utf8");
+      expect(text).not.toContain(".claude/");
+      expect(text).not.toMatch(/\/Users\/|\/home\/|~\/|\$HOME/);
     },
   );
 });

@@ -5,7 +5,7 @@ owner: goodmustache
 
 # guard-git
 
-guard-git is the Claude Code hook that stops a Bash command from committing a source PDF or `raw/` output, or from turning off the git hooks that refuse them. Hosts add it with `git subtree` at the fixed prefix `guard-git/` at their top level, so it is fixed, tested and tagged once. It also ships the hosts' shared spec tooling (GUARD-011 to GUARD-016). Tests in `test/` cite the IDs below as `[GUARD-NNN]`.
+guard-git is the Claude Code hook that stops a Bash command from committing a source PDF or `raw/` output, or from turning off the git hooks that refuse them. Hosts add it with `git subtree` at the fixed prefix `guard-git/` at their top level, so it is fixed, tested and tagged once. It also ships the hosts' shared spec tooling (GUARD-011 to GUARD-016) and workflow agents (GUARD-034). Tests in `test/` cite the IDs below as `[GUARD-NNN]`.
 
 ## Layout
 
@@ -20,6 +20,7 @@ spec-check.mjs                the spec check (GUARD-011 to GUARD-014)
 stop-spec-check.mjs           the Claude Code Stop hook (GUARD-015)
 skills/spec-gap-audit/SKILL.md  the spec-gap-audit skill (GUARD-016)
 agents/spec-auditor.md        the spec-auditor agent (GUARD-016)
+agents/<name>.md              the six workflow agents (GUARD-034)
 test/                         guard-git's tests
 docs/spec.md                  this spec
 ```
@@ -37,12 +38,18 @@ The host provides:
 - `docs/specs/*.md` (or the spec file the host names), its living specs in GUARD-011's format.
 - a `package.json` script `spec:check` running `bun guard-git/spec-check.mjs` with the host's options, such as `--refs` (GUARD-012); the skill and agent run it as `bun run spec:check`. The Stop command repeats those options after the hook's path, so the hook checks what `spec:check` checks (GUARD-015).
 - a `bunfig.toml` whose `[fmt].ignorePatterns` names `guard-git/` (GUARD-032), so `bun fmt` leaves the subtree as released.
-- two committed symbolic links (mode 120000), so the skill and agent load under their own names with no install step:
+- committed symbolic links (mode 120000), so the skill and agents load under their own names with no install step:
 
-  | Link                             | Target                                   |
-  | -------------------------------- | ---------------------------------------- |
-  | `.claude/skills/spec-gap-audit`  | `../../guard-git/skills/spec-gap-audit`  |
-  | `.claude/agents/spec-auditor.md` | `../../guard-git/agents/spec-auditor.md` |
+  | Link                               | Target                                     |
+  | ---------------------------------- | ------------------------------------------ |
+  | `.claude/skills/spec-gap-audit`    | `../../guard-git/skills/spec-gap-audit`    |
+  | `.claude/agents/spec-auditor.md`   | `../../guard-git/agents/spec-auditor.md`   |
+  | `.claude/agents/corpus-runner.md`  | `../../guard-git/agents/corpus-runner.md`  |
+  | `.claude/agents/fix-wave.md`       | `../../guard-git/agents/fix-wave.md`       |
+  | `.claude/agents/implementer.md`    | `../../guard-git/agents/implementer.md`    |
+  | `.claude/agents/reviewer.md`       | `../../guard-git/agents/reviewer.md`       |
+  | `.claude/agents/rules-reviewer.md` | `../../guard-git/agents/rules-reviewer.md` |
+  | `.claude/agents/task-reviewer.md`  | `../../guard-git/agents/task-reviewer.md`  |
 
 ## Requirements
 
@@ -390,3 +397,19 @@ The host provides:
 
 - **[GUARD-033]** `.github/CODEOWNERS` has one rule, `* @XenoPhex`; other lines are comments or blank. So GitHub asks XenoPhex to review every pull request someone else opens; it never asks an author to review their own. The `main` ruleset doesn't require code-owner review, so the file blocks no merge. There is no `CODEOWNERS` at the root or in `docs/`, which `.github/CODEOWNERS` would silently override. The file is printable ASCII.
   - Like `dependabot.yml` (GUARD-030), it does nothing in a host's `guard-git/`: GitHub reads only a repository's top-level `.github`, root and `docs`. Each host has its own.
+
+### GUARD-034: the workflow agents
+
+- **[GUARD-034]** `agents/` holds, besides `spec-auditor.md`, six content-only agent files that a host loads through its symbolic links (Host contract). Telescope's `docs/workflow.md` says when to dispatch each. None names a `.claude/` path or a home directory, and the last rule of each is to reply with a short report whose details are in the report file. Front matter beyond the table is a `color` for each, `autoCompactWindow` for the three that run long (`corpus-runner`, `fix-wave`, `implementer`), `omitClaudeMd` for `corpus-runner` and a one-hour `cacheTtl` for the three reviewers; none sets a permission mode.
+
+  | Agent            | Job                                                                     | Model, effort, `maxTurns` | Tools                                |
+  | ---------------- | ----------------------------------------------------------------------- | ------------------------- | ------------------------------------ |
+  | `corpus-runner`  | runs extraction, corpus, PDF and test commands and reports pass or fail | `sonnet`, `low`, 120      | `Read, Grep, Glob, Bash, Write`      |
+  | `fix-wave`       | fixes one group of related review findings                              | `sonnet`, `medium`, 80    | all                                  |
+  | `implementer`    | implements one planned task                                             | `sonnet`, `medium`, 90    | all but `Agent` (`disallowedTools`)  |
+  | `reviewer`       | reviews a whole branch, plan or design                                  | `opus`, `high`, 60        | `Read, Grep, Glob, LSP, Bash, Write` |
+  | `rules-reviewer` | checks a document's rules claims against the rulebooks                  | `sonnet`, `high`, 60      | `Read, Grep, Glob, Bash, Write`      |
+  | `task-reviewer`  | reviews one task's diff                                                 | `sonnet`, `medium`, 60    | `Read, Grep, Glob, LSP, Bash, Write` |
+  - The four without `Edit` never edit what they check; `Write` is for their report file, which is all a reviewer writes. The reviewers report only findings backed by evidence.
+  - `fix-wave` and `implementer` write a failing test before each behaviour change, dispatch no subagent and never push.
+  - `corpus-runner` and `rules-reviewer` never open PDFs in a `Supplement` folder and read only the Chronicle pages of Society scenarios. `corpus-runner` never commits `raw/`.
