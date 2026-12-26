@@ -414,3 +414,7 @@ The host provides:
   - The four without `Edit` never edit what they check; `Write` is for their report file, which is all a reviewer writes. The reviewers report only findings backed by evidence.
   - `fix-wave` and `implementer` write a failing test before each behaviour change, dispatch no subagent and never push.
   - `corpus-runner` and `rules-reviewer` never open PDFs in a `Supplement` folder and read only the Chronicle pages of Society scenarios. `corpus-runner` never commits `raw/`.
+
+### GUARD-035: CI
+
+- **[GUARD-035]** `package.json`'s `packageManager` is `bun@1.5.0` and its `engines` is `bun >=1.5.0`.
