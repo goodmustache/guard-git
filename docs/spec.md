@@ -388,10 +388,12 @@ The host provides:
 
 ### GUARD-032: formatting
 
-- **[GUARD-032]** `bun run lint` runs `oxlint --type-aware` and then `bun fmt --check`, and `bun run format` runs `bun fmt`, then `oxlint --type-aware --fix`, then `bun fmt` again. `format` applies Oxlint's automatic fixes, not every fix for what Oxlint reports. The first `bun fmt` formats the tree even when a lint error stops the chain, because Oxlint exits 1 before a later step runs. The last one keeps a fixer's edit from leaving a file unformatted, so `bun run lint` passes after `format`. The script is not named `fmt`, because `bun fmt` would run a script of that name instead of formatting.
-  - `bun fmt` is the formatter of the Bun version `packageManager` pins. `bunfig.toml`'s `[fmt]` sets only `ignorePatterns`, empty here, so Bun's defaults apply. CI's `bun-version` equals that pin, because the formatter's output depends on the exact Bun version.
-  - No `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.editorconfig`, `.oxfmtrc*` or `oxfmt.config.*` file exists at any depth, and no `package.json` has a `prettier` key: `bun fmt` reads them. A Prettier, oxfmt or EditorConfig file or a `prettier` key would override Bun's formatting defaults (width 80, two-space indent), and a `.prettierignore` would change which files it formats. No `package.json` dependency section (`dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`) names a formatter (`prettier`, `prettier-*`, `@prettier/*` or `oxfmt`): Bun brings its formatter.
-  - CI's `check` job runs `bun run lint`, so an unformatted file fails the build.
+- **[GUARD-032]** `bun run lint` runs `oxlint --type-aware` and `bun fmt --check` together, reports every failure and exits non-zero if either failed. `bun run format` runs `bun fmt`, then `oxlint --type-aware --fix`, then `bun fmt` again. No script is named `fmt`, because `bun fmt` would run it instead of formatting.
+  - `format` applies Oxlint's automatic fixes, not every fix for what Oxlint reports. The first `bun fmt` formats the tree even when a lint error stops the chain (Oxlint exits 1). The last formats what a fixer edited, so `bun run lint` passes after `format`.
+  - `bun fmt` is the formatter of the Bun version `packageManager` pins. CI's `bun-version` equals that pin, because the output depends on the exact Bun version. `bunfig.toml`'s `[fmt]` sets only `ignorePatterns`, empty here, so Bun's defaults apply.
+  - No `.prettierrc*`, `prettier.config.*`, `.prettierignore`, `.editorconfig`, `.oxfmtrc*` or `oxfmt.config.*` file exists at any depth, and no `package.json` has a `prettier` key. `bun fmt` reads them: a `.prettierignore` would change which files it formats, and any other would override Bun's defaults (width 80, two-space indent).
+  - No `package.json` dependency section (`dependencies`, `devDependencies`, `peerDependencies` or `optionalDependencies`) names a formatter (`prettier`, `prettier-*`, `@prettier/*` or `oxfmt`): Bun brings its own.
+  - CI's `check` job runs `bun run lint` through `bun run checks` (GUARD-035), so an unformatted file fails the build.
   - Hosts add `guard-git/` to their own `[fmt].ignorePatterns` (see the host contract), because the subtree changes only through this repository and a subtree pull. No test here checks it.
 
 ### GUARD-033: code owners
@@ -417,4 +419,7 @@ The host provides:
 
 ### GUARD-035: CI
 
-- **[GUARD-035]** `package.json`'s `packageManager` is `bun@1.5.0` and its `engines` is `bun >=1.5.0`.
+- **[GUARD-035]** `package.json`'s `packageManager` is `bun@1.5.0` and its `engines` is `bun >=1.5.0`. `bun run checks` runs `spec:check`, `lint` and `typecheck` together, reports every failure and exits non-zero if any failed. CI runs on a push to `main` and on pull requests with two jobs: `check` runs `bun run checks` and `test` runs `bun run test`.
+  - Both jobs check out without credentials, set up the Bun version `packageManager` pins, put a failing `node` first on the `PATH`, and install from the frozen lockfile.
+  - Each has a 20-minute timeout and no `if`, `needs` or `continue-on-error`, on the job or a step.
+  - `main`'s ruleset requires both; no test here checks that.
