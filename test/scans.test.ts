@@ -527,7 +527,10 @@ describe("environment reads outside tests [GUARD-010]", () => {
       "test/fixtures/host/repo-guard.mjs",
     ])
       expect(readChecked(file), file).toBe(true);
-    for (const file of ["test/guard-git.test.ts", "test/helpers/env.ts"])
+    for (const file of [
+      "test/guard-git-add-commit.test.ts",
+      "test/helpers/env.ts",
+    ])
       expect(readChecked(file), file).toBe(false);
   });
 
