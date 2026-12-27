@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "bun --bun vitest run",
+    "wf": "bun wf.mjs",
     "lint": "bun run --parallel --no-exit-on-error 'oxlint --type-aware' 'bun fmt --check'",
     "format": "bun fmt && oxlint --type-aware --fix && bun fmt",
     "typecheck": "tsrs --noEmit -p tsconfig.json",

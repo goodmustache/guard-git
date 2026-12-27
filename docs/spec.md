@@ -21,6 +21,9 @@ stop-spec-check.mjs           the Claude Code Stop hook (GUARD-015)
 skills/spec-gap-audit/SKILL.md  the spec-gap-audit skill (GUARD-016)
 agents/spec-auditor.md        the spec-auditor agent (GUARD-016)
 agents/<name>.md              the six workflow agents (GUARD-034)
+wf.mjs                        the workflow commands' entry point (GUARD-036)
+wf/run.mjs, run.d.mts         what the commands share, and its type declarations
+wf/<command>.mjs              one command each
 test/                         guard-git's tests
 docs/spec.md                  this spec
 ```
@@ -37,6 +40,7 @@ The host provides:
 - `.claude/settings.json`: PreToolUse runs `guard-git/guard-git.mjs`; Stop runs `"${CLAUDE_PROJECT_DIR}/guard-git/stop-spec-check.mjs"` behind the host's hardened Bun prefix (`BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_PRELOAD`, `BUN_INSPECT_CONNECT_TO` unset; `--no-env-file`; an empty temporary file as `--config` and `--tsconfig-override`), followed by `spec:check`'s options.
 - `docs/specs/*.md` (or the spec file the host names), its living specs in GUARD-011's format.
 - a `package.json` script `spec:check` running `bun guard-git/spec-check.mjs` with the host's options, such as `--refs` (GUARD-012); the skill and agent run it as `bun run spec:check`. The Stop command repeats those options after the hook's path, so the hook checks what `spec:check` checks (GUARD-015).
+- a `package.json` script `wf` running `bun guard-git/wf.mjs`, the workflow commands (GUARD-036).
 - a `bunfig.toml` whose `[fmt].ignorePatterns` names `guard-git/` (GUARD-032), so `bun fmt` leaves the subtree as released.
 - committed symbolic links (mode 120000), so the skill and agents load under their own names with no install step:
 
@@ -260,7 +264,7 @@ The host provides:
 - **[GUARD-010]** A test under `test/` enforces GUARD-011's definition, citation and uniqueness rules on `docs/spec.md` and the tests under `test/` (with `--skip none`, test files anywhere in the repository), and GUARD-013's reference rules on `docs/spec.md`: it fails on an ID cited as `[GUARD-NNN]` but not defined by a `- **[GUARD-NNN]**` bullet, defined twice, or cited by no test, and when `docs/spec.md` holds U+2028, U+2029 or DEL. The test runs `spec-check` with the options of this repository's `package.json` script `spec:check` (`--specs docs/spec.md --skip none --refs README.md`), which the script must define because the skill runs `bun run spec:check`. Code scans read every `.mjs`, `githooks/*` and `test/**/*.ts`, and fail when:
   - a regular expression is built from text: a `RegExp(` argument, or a `match`, `matchAll` or `search` argument, that is not a literal, an all-caps `const` holding one, or the `source` of a constant regex literal. No escaping helper is trusted; a hand-written escape or a one-pass removal of a tag, link or comment is flagged;
   - a child process of a test or a fixture is started without an `env` option built by name (`testEnv(...)` or an object literal), the whole of `process.env` or `process` is used as a value, or Bun is started without `--no-env-file`;
-  - code outside the tests reads an environment variable other than: `guard-git.mjs`'s `CLAUDE_PROJECT_DIR`, `HOME` and `PATH`; `stop-spec-check.mjs`'s `CLAUDE_PROJECT_DIR`, `DO_NOT_TRACK`, `HOME` and `PATH`; a fixture's `repo-guard.mjs`'s `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `HOME` and `PATH`;
+  - code outside the tests reads an environment variable other than: `guard-git.mjs`'s `CLAUDE_PROJECT_DIR`, `HOME` and `PATH`; `stop-spec-check.mjs`'s `CLAUDE_PROJECT_DIR`, `DO_NOT_TRACK`, `HOME` and `PATH`; a fixture's `repo-guard.mjs`'s `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `HOME` and `PATH`; and `wf/run.mjs`'s, which alone reads the environment for the workflow commands: the names GUARD-036 lists as passed on (`LANG` and each `LC_*` by name, `TMPDIR`), and, computed, the `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs;
   - a file other than `README.md` names the old hook directories `.git` + `hooks` or `.claude/` + `hooks`;
   - `forbidden.mjs` or `log.mjs` imports anything.
 
@@ -424,3 +428,41 @@ The host provides:
   - Both jobs check out without credentials, set up the Bun version `packageManager` pins, put a failing `node` first on the `PATH`, and install from the frozen lockfile.
   - Each has a 20-minute timeout and no `if`, `needs` or `continue-on-error`, on the job or a step.
   - `main`'s ruleset requires both; no test here checks that.
+
+### GUARD-036: the workflow commands
+
+- **[GUARD-036]** `wf.mjs` runs the workflow commands: `bun guard-git/wf.mjs <command> [args]` in a host, `bun wf.mjs <command>` here (`package.json` script `wf`). The modules run on the host's Bun and import only Node built-ins and this repository's files.
+  - Every path argument of every command is relative to the repository's top level, wherever it is run.
+  - Commands give git the refs they read in full (`refs/remotes/origin/main`, `refs/heads/…`), so no tag or branch is taken for them; `origin/main` below means that ref.
+  - Commands and modules: `gate` `wf/gate.mjs`, `t` `wf/test.mjs`, `show` `wf/show.mjs`, `mutate` `wf/mutate.mjs`, `commit` `wf/commit.mjs`, `ship` `wf/ship.mjs`, `land` `wf/land.mjs`, `ci-fail` `wf/ci-fail.mjs`, `wt` `wf/wt.mjs`. A module is loaded only when its command is named, and exports `usage` (a string) and `async run(args, ctx)`, which returns the exit code, an integer.
+  - `ctx` is `{ root, cwd, out, err }`: the top level of the git repository holding the working directory `cwd`, and functions that write a line to stdout and stderr.
+  - No command or `--help` lists the commands with a line each and exits 0. An unknown command prints the list on stderr and exits 2. A command whose module is missing says so and exits 2. `<command> --help` (first argument) prints its `usage`. A thrown error or non-integer return prints one line through `errorForLog` and exits 1.
+  - `wf/run.mjs` `childEnv(extra)` builds a child's environment by name: those set of `PATH`, `HOME`, `TMPDIR`, `USER`, `LANG`, `LC_ALL`, `LC_COLLATE`, `LC_CTYPE`, `LC_MESSAGES`, `LC_MONETARY`, `LC_NUMERIC`, `LC_TIME`, `TERM`, `NO_COLOR`, `CI`, `SSH_AUTH_SOCK`, `SSH_AGENT_PID`, `GPG_TTY`, `GNUPGHOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_CONFIG_COUNT` with its `KEY_<n>` and `VALUE_<n>` pairs below the count, `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_CONFIG_DIR`, `XDG_CONFIG_HOME` and `WF_TEST_LOCK`, then `WF_TEST_LOCK` as the lock's directory inside `fn` of `withTestLock`, then `extra` (`undefined` removes a name), then `DO_NOT_TRACK=1`. It throws on `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG_PARAMETERS`, `BUN_OPTIONS` or `BUN_INSPECT*` in `extra`, and on a `GIT_CONFIG_KEY_<n>` naming `core.hooksPath` in any case.
+  - `run(cmd, args, { cwd, input, env, log, timeout })` uses no shell, gives the child `childEnv(env)`, resolves `{ code, signal, stdout, stderr }` on any exit, and rejects when the command can't start. `log` is a file receiving all output as it arrives; when it can't be written, `run` kills the tree and rejects. After `timeout` milliseconds its whole process tree gets SIGKILL, and the result is code null, signal `SIGKILL`.
+  - A tree is the child, its process group when it has one of its own, and their descendants. With a `timeout`, or inside `fn` of `withTestLock`, the child has its own group, and so no terminal to prompt on. `run` resolves only when a tree it ends is gone. A process that has left the group and lost its parent is not found. When `ps` fails or takes over 2 s, only the child and its own group are sure to be ended.
+  - SIGINT, SIGTERM and SIGHUP are passed to each tree's process group (the caller's, when the child has none of its own); what is left of the tree after 5 s, or at a second signal, gets SIGKILL. The same signal within 1 s of the first is not a second one, and is not passed on again. Unless something else handles the signal, the caller then dies of it, and `run` never resolves. A caller that exits kills its trees.
+  - `git(args, options)` and `gh(args, options)` return trimmed stdout or throw a one-line `Error` naming command and stderr, never environment. `tryGit(args, options)` returns `run`'s result.
+  - `withTestLock(fn, { slots = 2, need = 1 })` runs `fn` holding `need` of the machine's `slots` test slots, shared by every worktree. Each slot is a file in `wf-lock-<uid>`, a user-only directory under the system temporary directory (processes with another `TMPDIR` lock separately). A slot is held by the kernel's file lock, taken by a helper (`lockf` on macOS and FreeBSD, `flock` elsewhere) that keeps it while its stdin, a pipe from the caller, is open: it is released when `fn` settles or the caller dies, even by SIGKILL with its children still running. The helper has a process group of its own, so a Ctrl-C the caller handles leaves the lock held. A caller takes its slots while holding one more lock, the turn, so two that need both can't each hold one. A waiting caller names the other holders' pids and directories on one stderr line. Calls can't nest: one inside `fn`, or in a process started from it (`WF_TEST_LOCK` names this lock's directory), throws; a caller of another directory does not.
+  - `holdSignals()` holds back SIGINT, SIGTERM and SIGHUP until `release()`, which raises a held one again; `arrived()` names it.
+  - `scratchDir(prefix)` returns `{ path, keep }`: a new temporary directory, removed on exit, and on SIGINT, SIGTERM or SIGHUP when the process dies of it, unless `keep()` is called.
+  - `failures(text)` returns `{ lines, counts }` of a Vitest run's output, ANSI codes removed: the `FAIL` lines and the line under each, other `Error` lines, ` ❯ file:line:column` places and `No test files found` when that fails the run; and the trimmed `Test Files`, `Tests` and `Errors` lines.
+
+### `GUARD-037`: gate
+
+### `GUARD-038`: t
+
+### `GUARD-039`: mutate
+
+### `GUARD-040`: commit
+
+### `GUARD-041`: wt
+
+### `GUARD-042`: ship
+
+### `GUARD-043`: land
+
+### `GUARD-044`: ci-fail
+
+### `GUARD-045`: show
+
+### `GUARD-046`: process time limits
