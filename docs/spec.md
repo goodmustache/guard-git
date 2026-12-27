@@ -460,9 +460,27 @@ The host provides:
   - `scratchDir(prefix)` returns `{ path, keep }`: a new temporary directory, removed on exit, and on SIGINT, SIGTERM or SIGHUP when the process dies of it, unless `keep()` is called.
   - `failures(text)` returns `{ lines, counts }` of a Vitest run's output, ANSI codes removed: the `FAIL` lines and the line under each, other `Error` lines, ` ❯ file:line:column` places and `No test files found` when that fails the run; and the trimmed `Test Files`, `Tests` and `Errors` lines.
 
-### `GUARD-037`: gate
+### GUARD-037: gate
 
-### `GUARD-038`: t
+- **[GUARD-037]** `wf gate [--no-test]` runs every step below, whether or not an earlier one failed, and exits 1 if any failed, else 0. It takes the test lock for the suite alone.
+  - `checks`: `bun run checks`.
+  - `guard commits`: `scripts/repo-guard.mjs --commits <sha>..<sha>`, the object names of `origin/main` and `HEAD`. It fails when `origin/main` is missing; nothing is fetched. `guard tree`: `scripts/repo-guard.mjs` with no arguments. A repository without that script gets one line saying the guard is skipped.
+  - `spec:check siblings`: the spec check again, with the options of `package.json`'s `spec:check` script and a `--sibling <repo>=<dir>` for each of `telescope`, `sf2e-schema`, `sf2e-data` and `guard-git` found, the repository itself aside. The main checkout is the one holding the git common directory, and the others lie beside it. In a worktree named `<repo>-<slug>` (`<repo>` the main checkout's directory), `<sibling>-<slug>` beside it is read where it exists. Otherwise the sibling checkout's `origin/main` is exported with `git archive` into a temporary directory, leaving the checkout untouched. A line per sibling says which was read, or that it was not found. The step is skipped, saying so, when there is no `spec:check` script or no sibling. It fails when the script is not `bun <path>spec-check.mjs <options>` in words a shell would split only at spaces.
+  - `suite`: as `wf t` without arguments ([GUARD-038](#guard-038-t)), or skipped for `--no-test`.
+  - Bun starts every script with `--no-env-file`.
+  - Each step prints `<step>: exit <code>` or `<step>: skipped (<reason>)`. A failed `checks`, guard or spec check step is followed by the last 40 non-empty lines of its output, without spec-check warnings and escaped for one line each, and by the path of its full log. The last line names the log directory, which is kept.
+
+### GUARD-038: t
+
+- **[GUARD-038]** `wf t [files…] [-t name] [--timeout <seconds>]` runs the repository's tests under the test lock and prints only their failures, counts and log paths, exiting with the runner's code.
+  - Without files it runs the `test` script of the root `package.json` (`bun run test`), and exits 1 when there is none. A script with `--parallel`, `--workspaces`, `--filter` or `-F` starts several processes: it holds both test slots, its failures and counts are grouped under the prefix Bun gives each process's lines, and `-t` is refused (exit 2). Any other run holds one slot.
+  - With files or directories, each belongs to the closest directory up to the root that has a `package.json` and a Vite or Vitest configuration, else to the root. `bun --bun vitest run <files>` runs in each of those packages, one after another, all under one lock. A path that doesn't exist or lies outside the repository exits 2 before anything runs.
+  - A named file runs that file alone, and a named directory the files in it: Vitest takes a path as a part of other paths, so the files it lists for the paths (`vitest list --filesOnly`) that are not named are excluded. A named path with no listed file is reported as not run, by name, and fails.
+  - `-t <name>` is passed to the runner. Bun starts `bun run test` and Vitest with `--no-env-file`; a `bun` that the `test` script starts itself may load `.env`.
+  - The runs together may take `--timeout` whole seconds from when the lock is held, by default 1800. At the limit the running command is ended as `run` ends one, no later package runs, the slots are released, and it says it timed out and exits 1.
+  - The whole output of each run goes to a log, which is kept. Printed per run: what failed, then the counts, labelled by package when there are several runs. Lines from the output are escaped.
+  - A passing run prints only its counts: errors that its tests logged are not failures. For a failed one, each process that Bun reports as failed is named, with its failing lines (those `failures` finds, from the first `FAIL` line on when there is one, since what the tests logged comes before) and, when none of them is a `FAIL` line or says that no test file was found, the last 20 non-empty lines it printed. Without such a report the failing lines of the whole output are printed, and its last 20 lines in the same case. At most 100 lines per process.
+  - A run that fails gives the exit code, the first one winning (1 for a signal). It exits 1 when every runner succeeds but no test passed or failed. With files, each package where `-t` matched no test is named, and that alone does not fail.
 
 ### `GUARD-039`: mutate
 
