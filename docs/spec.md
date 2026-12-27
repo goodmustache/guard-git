@@ -276,6 +276,7 @@ The host provides:
   - **Definition:** a line of a definition file, outside a code fence, matching `^\s*[-*]\s+\*\*\[<ID>\]\*\*`.
   - **Status:** a definition file's front-matter `status:` value (front matter: the lines between a first line `---` and the next `---`). `implemented` is implemented; any other value, or none, is draft.
   - **Citation:** `[<ID>]` anywhere in a test file. Test files: files under the root whose name matches `\.(test|spec)\.[cm]?[jt]sx?$`, `^test_.*\.py$` or `_test\.(py|go)$`.
+  - **Test header:** the comments before a test file's first statement, after any `#!` line (`//` and `/* */`; in a `.py` file, `#`). The rest of the file cites every ID of this repo that the header names, bare or bracketed. An ID is this repo's when a spec here defines it, or defines one with the same prefix (the part before the number), so a removed requirement counts; any other, such as `SHA-256`, a guard spec ID or a sibling's ID, is ignored. A range (`<ID> to <ID>`, `<ID>..<NNN>` or `<ID>..<ID>`) and a `RULING-NNN` in a header are exempt.
   - **Walks:** every directory walk skips directories named `node_modules`, `.git`, `dist`, `build`, `.svelte-kit`, `gen`, `.venv`, `raw`, `.cache` or `coverage`, and the `--skip` directory; it doesn't follow symbolic links.
   - **Rules** (message shapes; `<files>` is a comma-separated list):
 
@@ -285,6 +286,7 @@ The host provides:
     | a cited ID that no definition file defines         | ERROR `<ID> is referenced by <files> but not defined in any spec` |
     | a defined ID no test cites, in an implemented file | ERROR `<ID> (<file>) has no test`                                 |
     | a defined ID no test cites, in a draft file        | warn `<ID> (<file>) has no test`                                  |
+    | a test header names an ID the rest doesn't cite    | ERROR `<file>: the header names <ID>, which no test in it cites`  |
 
   - The `--guard-spec` file's definitions satisfy only bare references (GUARD-013); they never satisfy a citation and are never checked for citations or duplicates.
 
@@ -316,7 +318,7 @@ The host provides:
 
 ### GUARD-013: the spec check's references
 
-- **[GUARD-013]** spec-check checks the references in every reference-checked file (GUARD-012). It ignores text in code spans, code fences and `~~...~~` strikethrough. Citations in code comments are not checked.
+- **[GUARD-013]** spec-check checks the references in every reference-checked file (GUARD-012). Link and bare ID checks ignore text in code spans, code fences and `~~...~~` strikethrough. Citations in code comments are not checked.
   - **Links:** inline `[text](dest)` or `[text](dest "title")`. `dest` is split at its first `#` into a path and an anchor, each percent-decoded. Only these are checked:
 
     | Link                                                                                    | Resolved against                                                 |
@@ -339,9 +341,19 @@ The host provides:
     | a bare ID defined neither locally nor in the `--guard-spec` file | ERROR `<ID> is not defined here or in <guard-spec>`        |
     | an unresolved cross-repo URL                                     | warn `<url> is unverified: no --sibling for <repo>`        |
 
+  - **Ruling back-links:** a ruling and every requirement that cites it name each other.
+    - **Log:** the root's `docs/rulings.md`, else that file of `--sibling telescope=<dir>`; with neither, rulings are not checked.
+    - **Entry:** from a `### RULING-NNN` heading holding only the ID to the next heading of level 1 to 3; lines in a code fence are neither heading nor field. Its `- **Implemented in:**` line, with any lines after it indented by two spaces, names every requirement ID written there, whatever repository or parentheses surround it; a range `<ID> to <ID>`, `<ID>..<NNN>` or `<ID>..<ID>` names every ID in it. IDs match exactly: a parent does not stand for its children, nor a child for its parent.
+    - **Citation:** `RULING-NNN` in a local requirement (GUARD-014's extent), outside code fences and strikethrough, in text, in link text, or alone in a code span. A longer code span cites nothing. Any such citation counts, one that says the ruling does not apply included.
+
+    | Case                                              | Result                                                                        |
+    | ------------------------------------------------- | ----------------------------------------------------------------------------- |
+    | a cited ruling with no entry                      | ERROR `<ID> (<file>) cites <ruling>, which <log> has no entry for`            |
+    | a cited ruling whose entry doesn't name the citer | ERROR `<ID> (<file>) cites <ruling>, whose "Implemented in" does not name it` |
+
 ### GUARD-014: the requirement size budget
 
-- **[GUARD-014]** spec-check warns, and never fails, when a local requirement exceeds 800 words: warn `<ID> (<file>) has <n> words, over the 800-word budget`. A requirement runs from its definition line to the line before the next definition line, the next ATX heading outside a code fence, or the end of its file. A word is a maximal run of non-whitespace characters, the `- **[<ID>]**` marker included.
+- **[GUARD-014]** spec-check fails when a local requirement exceeds 800 words: ERROR `<ID> (<file>) has <n> words, over the 800-word budget`. A requirement runs from its definition line to the line before the next definition line, the next ATX heading outside a code fence, or the end of its file. A word is a maximal run of non-whitespace characters, the `- **[<ID>]**` marker included.
 
 ### GUARD-015: the Stop hook
 
