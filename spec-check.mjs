@@ -264,7 +264,18 @@ const slug = (text) =>
     .join("-");
 
 const FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
-const HEADING_RE = /^ {0,3}#{1,6}(?:[ \t]+(.*?))?[ \t]*$/;
+const HEADING_RE = /^ {0,3}#{1,6}([ \t].*)?$/;
+
+/** The text of an ATX heading from what follows its opening marks, without a closing run of `#` after a space or tab. A scan, since a pattern anchored only at the end takes quadratic time. */
+function headingText(rest) {
+  const text = rest.trim();
+  let end = text.length;
+  while (text[end - 1] === "#") end--;
+  if (end === 0) return "";
+  return text[end - 1] === " " || text[end - 1] === "\t"
+    ? text.slice(0, end).trimEnd()
+    : text;
+}
 
 /** What spec-check reads from one Markdown file: its status, definitions, requirement sizes, heading slugs, headings that are a whole ID, and references. */
 function parse(text) {
@@ -311,12 +322,14 @@ function parse(text) {
     const heading = HEADING_RE.exec(line);
     if (heading !== null) {
       requirement = null;
-      const title = (heading[1] ?? "").trim();
+      const title = headingText(heading[1] ?? "");
       if (WHOLE_ID_RE.test(title)) out.headingIds.add(title);
-      const base = slug(title);
-      const seen = repeats.get(base) ?? 0;
-      repeats.set(base, seen + 1);
-      out.slugs.add(seen === 0 ? base : `${base}-${seen}`);
+      if (title !== "") {
+        const base = slug(title);
+        const seen = repeats.get(base) ?? 0;
+        repeats.set(base, seen + 1);
+        out.slugs.add(seen === 0 ? base : `${base}-${seen}`);
+      }
     }
     const definition = DEFINITION_RE.exec(line);
     if (definition !== null) {
