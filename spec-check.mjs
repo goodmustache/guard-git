@@ -315,6 +315,12 @@ function headingText(rest) {
     : text;
 }
 
+/** The IDs one line of a test file cites as `[ID]`, and the rulings it names. */
+const citedIds = (line) => [
+  ...[...line.matchAll(CITATION_RE)].map((m) => m[1]),
+  ...(line.match(RULING_RE) ?? []),
+];
+
 /** Adds one line to a requirement. */
 function extend(requirement, line) {
   requirement.lines.push(line);
@@ -669,10 +675,24 @@ function main(argv) {
   return errors.length > 0 ? 1 : 0;
 }
 
-try {
-  ({ errorForLog, escapeForLog } = await import("./log.mjs"));
-  process.exitCode = main(process.argv.slice(2));
-} catch (e) {
-  console.error(`spec-check: ${errorForLog(e)}`);
-  process.exitCode = e?.usage === true ? 2 : 1;
+export {
+  citedIds,
+  isDirectory,
+  isFile,
+  parse,
+  parseRulings,
+  rulingsLog,
+  TEST_FILE_RE,
+  walk,
+};
+
+// Imported, this file does nothing.
+if (import.meta.main) {
+  try {
+    ({ errorForLog, escapeForLog } = await import("./log.mjs"));
+    process.exitCode = main(process.argv.slice(2));
+  } catch (e) {
+    console.error(`spec-check: ${errorForLog(e)}`);
+    process.exitCode = e?.usage === true ? 2 : 1;
+  }
 }

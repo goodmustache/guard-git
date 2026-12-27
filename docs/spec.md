@@ -312,6 +312,7 @@ The host provides:
     | 1      | an ERROR, or spec-check itself fails                                                                                                                                                                            |
     | 2      | a usage error: an unknown option, an option without its value, a repeated single option, a `--sibling` value that is not `<repo>=<dir>` with both parts non-empty, or a positional argument (an unknown option) |
 
+  - **Import:** importing `spec-check.mjs` runs no check and loads nothing but `node:` modules; it runs when it is the script Bun starts.
   - A usage error or a failure prints one line on stderr, `spec-check: ` and the message through `errorForLog`. spec-check sets `process.exitCode` rather than calling `process.exit`.
   - Every ID, path, link destination, URL and repo name in a message is printed through `escapeForLog` (GUARD-003).
   - **Loading:** it imports only `node:` modules statically and loads `./log.mjs` (beside itself) with `import()` inside its top-level `try`, quoting errors with its own copy of `escapeForLog`'s quoting until `log.mjs` has loaded; a missing or broken `./log.mjs` is a failure (exit 1).
@@ -475,6 +476,12 @@ The host provides:
 
 ### `GUARD-044`: ci-fail
 
-### `GUARD-045`: show
+### GUARD-045: showing requirements
+
+- **[GUARD-045]** `wf show <ID>... [--tests] [--sibling <repo>=<dir>]...` prints requirements and rulings by ID, read as GUARD-011 to GUARD-014 read them. `wf/show.mjs` exports `usage` and `run(args, { root, out, err })`, which returns the exit status and writes through `out` and `err`.
+  - **Repositories:** `root` and each `--sibling` directory. In each, the definition files are those of `docs/specs` (else `docs/spec.md`) and `guard-git/docs/spec.md`. The first definition of an ID wins, `root` first. A `RULING-NNN` is read from GUARD-013's log.
+  - **Output**, per ID in the order given: `<file>:<line>: <ID>, <n> words`, then the requirement's or entry's whole text without trailing blank lines, then a blank line. `<file>` is relative to `root`, quoted through `escapeForLog` when it holds a character that needs it.
+  - **`--tests`:** after the text, `tests:` and one `<file>:<line>` per line of a test file (GUARD-011) that cites `[<ID>]`, or for a ruling names it, in the repositories and their `guard-git` subtrees; `none` when there is none.
+  - **Exit status:** 0; 1 when an ID is unknown, each one printed as `wf show: unknown ID <ID>` through `err` and the others shown; 2 for a usage error (no ID, an unknown option, a `--sibling` without `<repo>=<dir>`), which prints `usage`.
 
 ### `GUARD-046`: process time limits
