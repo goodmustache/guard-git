@@ -321,8 +321,9 @@ The host provides:
     | `#<anchor>` alone                                                                       | the linking file                                                 |
     | `https://github.com/goodmustache/<repo>/blob/main/<path>` with `<path>` ending in `.md` | `<dir>/<path>`, given `--sibling <repo>=<dir>`; else unresolved  |
 
-  - **Heading slug:** an ATX heading's (`#` to `######`, outside a code fence) text with backticks removed, lowercased, with every character other than a letter, digit, space, `-` or `_` removed and each space replaced by `-`; the n-th repeat of a slug in one file gets `-<n>`.
-  - **ID in link text:** a resolved file defines it with a GUARD-011 definition line, in any file name, or with a heading (as above) whose whole trimmed text is the ID. A heading that only contains the ID doesn't count. A heading is no definition: the IDs that need a test come only from definition lines. An ID heading in a reference-checked file is itself a bare ID, which no heading defines.
+  - **Heading text:** what follows an ATX heading's (`#` to `######`, outside a code fence) opening marks, trimmed, without a closing run of `#` that follows a space or tab; `C#` and `\#` keep their `#`. A heading of closing marks only is empty.
+  - **Heading slug:** a non-empty heading text with backticks removed, lowercased, with every character other than a letter, digit, space, `-` or `_` removed and each space replaced by `-`; the n-th repeat of a slug in one file gets `-<n>`. An empty heading gives no anchor.
+  - **ID in link text:** a resolved file defines it with a GUARD-011 definition line, in any file name, or with a heading (as above) whose whole text is the ID. A heading that only contains the ID doesn't count. A heading is no definition: the IDs that need a test come only from definition lines. An ID heading in a reference-checked file is itself a bare ID, which no heading defines.
   - **Bare ID:** an ID (GUARD-011) outside ignored text, link text and link destinations. It resolves against local definitions first, then the `--guard-spec` file. IDs of another repository are written as cross-repo links.
   - **Results**, each message prefixed `<file>:<line>: ` (the 1-based line where the link or ID starts):
 

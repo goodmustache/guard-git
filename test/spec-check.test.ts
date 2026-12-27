@@ -630,6 +630,63 @@ describe("references [GUARD-013]", () => {
     ]);
   });
 
+  it("[GUARD-013] leaves a heading's closing marks out of its anchor", () => {
+    const dir = project({
+      ...base,
+      "docs/specs/t.md":
+        "## One ##\n## Two #\n## Three ##  \n## Four\t##\t\n## Five ## six\n",
+      // Only a heading whose whole text is the ID defines it for link text.
+      "docs/u.md": "### FIX-009\t##\n",
+      "docs/specs/b.md":
+        [
+          ...["one", "two", "three", "four", "five--six"].map((a) =>
+            link("t", `t.md#${a}`),
+          ),
+          link("FIX-009", "../u.md#fix-009"),
+        ].join("\n") + "\n",
+    });
+    expect(errors(dir)).toEqual([]);
+  });
+
+  it("[GUARD-013] keeps a # that no space or tab precedes in a heading's text", () => {
+    // Link text that names an ID is defined by a heading only when the whole text is that ID.
+    const dest = "t.md#fix-009";
+    const dir = project({
+      ...base,
+      "docs/specs/t.md": "### FIX-009#\n",
+      "docs/specs/u.md": "### FIX-009 \\#\n",
+      "docs/specs/b.md": `${link("FIX-009", dest)}\n${link("FIX-009", "u.md#fix-009-")}\n`,
+    });
+    expect(errors(dir)).toContain(
+      `  ERROR ${q("docs/specs/b.md")}:1: link text names ${q("FIX-009")}, which ${q(dest)} does not define`,
+    );
+    expect(errors(dir)).toContain(
+      `  ERROR ${q("docs/specs/b.md")}:2: link text names ${q("FIX-009")}, which ${q("u.md#fix-009-")} does not define`,
+    );
+  });
+
+  it("[GUARD-013] gives a heading of closing marks only no anchor", () => {
+    const dir = project(
+      doc("docs/specs/b.md", `## ##\n## ##\n${link("t", "#-1")}\n`),
+    );
+    expect(errors(dir)).toEqual([
+      `  ERROR ${q("docs/specs/b.md")}:3: link to ${q("#-1")}: no heading #${q("-1")}`,
+    ]);
+  });
+
+  it("[GUARD-013] reads a heading of 200,000 spaces and marks in linear time", () => {
+    // A quadratic pattern takes many times the test timeout at this size.
+    const gap = " ".repeat(200_000);
+    const marks = "#".repeat(200_000);
+    const dir = project(
+      doc(
+        "docs/specs/b.md",
+        `## a${gap}b\n## c${gap}${marks}d\n## e ${marks}${gap}\n${link("t", "#e")}\n`,
+      ),
+    );
+    expect(errors(dir)).toEqual([]);
+  });
+
   it("[GUARD-013] checks a link that is only an anchor against its own file", () => {
     const dir = project(
       doc(
@@ -676,6 +733,10 @@ describe("references [GUARD-013]", () => {
 
     it("[GUARD-013] defines the ID for link text", () => {
       expect(run(headed("### RULING-021\n"))).toEqual([]);
+    });
+
+    it("[GUARD-013] defines the ID of a heading with closing marks", () => {
+      expect(run(headed("### RULING-021 ###\n"))).toEqual([]);
     });
 
     it("[GUARD-013] defines no other ID", () => {
