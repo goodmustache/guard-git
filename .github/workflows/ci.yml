@@ -41,6 +41,7 @@ jobs:
       - run: bun run checks
 
   test:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

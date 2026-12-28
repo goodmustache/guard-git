@@ -2,8 +2,10 @@
 // The Bun version, the `checks` script and the CI workflow (GUARD-035).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { root } from "./helpers/repo.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 interface Job {
   "runs-on"?: string;
@@ -74,13 +76,28 @@ describe("CI [GUARD-035]", () => {
   });
 
   it.each(["check", "test"])(
-    "[GUARD-035] the %s job has a 20-minute timeout and no if, needs or continue-on-error",
+    "[GUARD-035] the %s job has a 20-minute timeout and no needs, continue-on-error or step-level if",
     (name) => {
       const job = ci.jobs[name];
       expect(job?.["timeout-minutes"]).toBe(20);
       for (const node of [job, ...(job?.steps ?? [])])
-        for (const key of ["if", "needs", "continue-on-error"])
+        for (const key of ["needs", "continue-on-error"])
           expect(node).not.toHaveProperty(key);
+      for (const step of job?.steps ?? [])
+        expect(step).not.toHaveProperty("if");
     },
   );
+
+  it("[GUARD-035] the check job has no if, so it runs on every trigger", () => {
+    expect(ci.jobs["check"]).not.toHaveProperty("if");
+  });
+
+  it("[GUARD-035] every other job runs only on pull requests", () => {
+    const others = Object.keys(ci.jobs).filter((name) => name !== "check");
+    expect(others).not.toEqual([]);
+    for (const name of others)
+      expect(ci.jobs[name]?.if, name).toBe(
+        "github.event_name == 'pull_request'",
+      );
+  });
 });

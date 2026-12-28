@@ -422,8 +422,9 @@ The host provides:
 ### GUARD-035: CI
 
 - **[GUARD-035]** `package.json`'s `packageManager` is `bun@1.5.0` and its `engines` is `bun >=1.5.0`. `bun run checks` runs `spec:check`, `lint` and `typecheck` together, reports every failure and exits non-zero if any failed. CI runs on a push to `main` and on pull requests with two jobs: `check` runs `bun run checks` and `test` runs `bun run test`.
+  - `check` runs on both triggers. Every other job has `if: github.event_name == 'pull_request'`, so it runs only on pull requests.
   - Both jobs check out without credentials, set up the Bun version `packageManager` pins, put a failing `node` first on the `PATH`, and install from the frozen lockfile.
-  - Each has a 20-minute timeout and no `if`, `needs` or `continue-on-error`, on the job or a step.
+  - Each has a 20-minute timeout, no `needs` or `continue-on-error` on the job or a step, and no other `if` on the job or a step.
   - `main`'s ruleset requires both; no test here checks that.
 
 ### GUARD-036: the workflow commands
