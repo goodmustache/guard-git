@@ -39,6 +39,7 @@ describe("environment reads of shell scripts [GUARD-050]", () => {
     ["echo \\$NOT", []],
     ['x="$(echo "a")"; echo "$(( $x + 1 ))" $FOO', ["FOO"]],
     ["x=1; echo $x", []],
+    ["echo $FOO; echo $FOO", ["FOO"]],
     ['x=$(a "b c"); echo $x', []],
     ["if true; then x=1; fi; echo $x", []],
     ["if x=$(a); then echo $x; fi", []],

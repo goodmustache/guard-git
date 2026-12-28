@@ -132,6 +132,7 @@ describe("resolve [GUARD-049]", () => {
     expect(seen("const [...aa] = o; x.aa => 1;\n@aa", "aa")?.kind).toBe(
       "const",
     );
+    expect(seen("const aa = 1; x.aa => @aa;", "aa")?.kind).toBe("const");
   });
 
   it("[GUARD-049] finds no declaration of the empty name", () => {
