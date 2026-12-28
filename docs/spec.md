@@ -35,7 +35,7 @@ The host provides:
 - `scripts/repo-guard.mjs`, run by the githooks, accepting `--staged` and `--commits <rev-args>`; `--staged` reads `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, prints paths escaped and fails when git fails (GUARD-001); it imports `forbidden` from `../guard-git/forbidden.mjs`.
 - `scripts/cli.mjs`, re-exporting `escapeForLog` and `errorForLog` from `../guard-git/log.mjs`.
 - `scripts/setup-claude.sh`, setting `core.hooksPath` to `guard-git/githooks`.
-- `.claude/settings.json`: PreToolUse runs `guard-git/guard-git.mjs`.
+- `.claude/settings.json`: PreToolUse runs `guard-git/guard-git.mjs`, and `ask` holds `Bash(bun run wf ship*)`, `Bash(bun wf ship*)` and `Bash(bun guard-git/wf.mjs ship*)`, so that `wf ship`, which pushes, asks first.
 - `docs/specs/*.md` (or the spec file the host names), its living specs in GUARD-011's format.
 - a `package.json` script `spec:check` running `bun guard-git/spec-check.mjs` with the host's options, such as `--refs` (GUARD-012); the skill runs it as `bun run spec:check`.
 - a `package.json` script `wf` running `bun guard-git/wf.mjs`, the workflow commands (GUARD-036).

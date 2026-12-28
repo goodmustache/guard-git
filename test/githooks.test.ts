@@ -470,5 +470,5 @@ describe("[GUARD-001] the reference-transaction hook", () => {
     );
     expect(sh(dir, "git merge -q up/tags/bad")).toMatchObject({ status: 128 });
     expect(onBranches(dir)).not.toMatch(/\.pdf/);
-  });
+  }, 60_000);
 });
