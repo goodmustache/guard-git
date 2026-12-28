@@ -458,6 +458,11 @@ The host provides:
   - `withTestLock(fn, { slots = 2, need = 1 })` runs `fn` holding `need` of the machine's `slots` test slots, shared by every worktree. Each slot is a file in `wf-lock-<uid>`, a user-only directory under the system temporary directory (processes with another `TMPDIR` lock separately). A slot is held by the kernel's file lock, taken by a helper (`lockf` on macOS and FreeBSD, `flock` elsewhere) that keeps it while its stdin, a pipe from the caller, is open: it is released when `fn` settles or the caller dies, even by SIGKILL with its children still running. The helper has a process group of its own, so a Ctrl-C the caller handles leaves the lock held. A caller takes its slots while holding one more lock, the turn, so two that need both can't each hold one. A waiting caller names the other holders' pids and directories on one stderr line. Calls can't nest: one inside `fn`, or in a process started from it (`WF_TEST_LOCK` names this lock's directory), throws; a caller of another directory does not.
   - `holdSignals()` holds back SIGINT, SIGTERM and SIGHUP until `release()`, which raises a held one again; `arrived()` names it.
   - `scratchDir(prefix)` returns `{ path, keep }`: a new temporary directory, removed on exit, and on SIGINT, SIGTERM or SIGHUP when the process dies of it, unless `keep()` is called.
+
+### GUARD-047: Vitest's output
+
+- **[GUARD-047]** `wf/run.mjs` reads Vitest's output for the workflow commands:
+  - `onlyNamed(listed, named)` takes the JSON of `vitest list --filesOnly` and absolute paths, and returns `{ wanted, missing, exclude }`: the listed files that are a named one or in a named directory, the named paths with none, and the `--exclude` arguments that leave out the other files.
   - `failures(text)` returns `{ lines, counts }` of a Vitest run's output, ANSI codes removed: the `FAIL` lines and the line under each, other `Error` lines, ` ❯ file:line:column` places and `No test files found` when that fails the run; and the trimmed `Test Files`, `Tests` and `Errors` lines.
 
 ### GUARD-037: gate
@@ -482,7 +487,27 @@ The host provides:
   - A passing run prints only its counts: errors that its tests logged are not failures. For a failed one, each process that Bun reports as failed is named, with its failing lines (those `failures` finds, from the first `FAIL` line on when there is one, since what the tests logged comes before) and, when none of them is a `FAIL` line or says that no test file was found, the last 20 non-empty lines it printed. Without such a report the failing lines of the whole output are printed, and its last 20 lines in the same case. At most 100 lines per process.
   - A run that fails gives the exit code, the first one winning (1 for a signal). It exits 1 when every runner succeeds but no test passed or failed. With files, each package where `-t` matched no test is named, and that alone does not fail.
 
-### `GUARD-039`: mutate
+### GUARD-039: mutate
+
+- **[GUARD-039]** `wf mutate <list.json|->` says whether each listed mutant's named tests fail. An entry is `{ label?, file, find, replace, tests: [files], name? }`: paths are relative to the repository's top level, `label` defaults to `file`, and `name` is Vitest's test name pattern.
+  - A bad argument, a list that can't be read or isn't a non-empty array, or a bad entry prints the reason and the usage on stderr and exits 2 before anything runs. Bad is a field of the wrong type, an empty `find` or one equal to `replace`, no tests, or a `file` or test that starts with `-`, is absolute, has a `..`, `.git` or `node_modules` part, or is not a file inside the copy.
+  - Everything runs in a scratch copy: a clone sharing the repository's objects, without its remote and without a checkout, holding the files that are tracked or untracked and not ignored, as the working tree has them, all of them staged. Each `node_modules` of the root and of a directory with a `package.json` is made again as a directory of links to the worktree's packages, without dot entries other than `.bin` and `.bun`, so no cache is written into the worktree; except that a relative link to a directory of the repository outside `node_modules` stays relative, so a workspace package is the copy's. Ignored files are absent. The copy is removed on every exit, SIGINT and SIGTERM included.
+  - Exactly the named test files run, not others whose paths hold theirs, and only their tests count. A file runs in the nearest directory above it that has a `package.json`, with the Vitest installed there or above, one process per such directory. Each run holds its own test lock slot (GUARD-036) and is ended after `--timeout` seconds (default 120).
+  - Every run starts from a pristine copy: what an earlier one wrote, changed or removed is undone.
+  - First each distinct run of the entries whose `find` occurs once is made unmutated. A failure, a time-out or a named file that is not run or has no passing test prints a `BASELINE` line with its log and exits 1 with no mutant run. With `--changed`, a file without a passing test is accepted beside one that has some.
+  - Then each mutant in turn replaces its `find` and runs. A mutated JavaScript, TypeScript or JSON file is first parsed. It prints one of:
+    - `NOT APPLIED`, with the count, when `find` does not occur exactly once;
+    - `killed`, with up to three names of failing tests, or saying that a run timed out;
+    - `ERROR`, when the mutated file does not parse (no test runs), a run fails without a failing test (a missing module, an unhandled error) or no test passes or fails;
+    - `UNCHECKED`, in place of `killed`, for other files and ones that do not parse unmutated;
+    - `SURVIVED`, otherwise, with the log.
+  - The last line counts each outcome and names the directory of the runs' logs, which is kept. The exit code is 0 only when every mutant was killed, and 1 otherwise.
+  - `--changed [--base ref] [--max n] [--dry-run]` builds the list instead. The lines are those the working tree, untracked files included, adds to the merge base of `HEAD` and `ref` (default the first of `refs/remotes/origin/HEAD`, `refs/remotes/origin/main` and `refs/heads/main` that exists), in JavaScript and TypeScript files other than declarations, tests, `*.config.*`, files under a `test`, `tests`, `e2e`, `__tests__`, `fixtures`, `docs`, `gen` or `dist` directory, and the root's `guard-git/`.
+    - A line gives at most one mutation of each kind: negate the condition of an `if` closed on the line; drop a line that is only `if (…) return …;`; swap a spaced `<` with `<=`, or `>` with `>=`; drop the last argument of the first call with two or more.
+    - A mutant's tests are the `*.test.*` and `*.spec.*` files outside `e2e/` that import its file directly or through other files, by relative specifiers and the repository's package names; type-only imports don't count.
+    - A file with mutations that no test imports is reported as `NO TESTS` with their number, and exits 1. The list is cut to `--max` entries (default 20) and the number left out is reported. With no mutant to run it says that nothing was checked.
+    - `--dry-run` prints the list as JSON that `wf mutate -` reads, each `find` widened by neighbouring lines until it occurs once, and runs nothing.
+    - It does not try: other mutations; a condition or call that spans lines; strings, comments and regular expressions that it cannot tell on one line; `.svelte` files; path aliases; tests that reach a module only by starting a process or reading it. A mutant may only break the types, which Vitest does not check.
 
 ### GUARD-040: commit
 

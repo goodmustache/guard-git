@@ -29,3 +29,11 @@ export function withTestLock<T>(
 ): Promise<T>;
 export function scratchDir(prefix: string): { path: string; keep(): void };
 export function failures(text: string): { lines: string[]; counts: string[] };
+export function onlyNamed(
+  listed: string,
+  named: string[],
+): { wanted: string[]; missing: string[]; exclude: string[] };
+export function holdSignals(): {
+  arrived(): string | undefined;
+  release(): void;
+};

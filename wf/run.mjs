@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// What the workflow commands share: child processes, the test lock, scratch directories and Vitest failures (GUARD-036).
+// What the workflow commands share: child processes, the test lock, scratch directories (GUARD-036) and Vitest's output (GUARD-047).
 // The only module of the commands that reads the environment (GUARD-010).
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
@@ -10,11 +10,12 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { escapeForLog } from "../log.mjs";
 
@@ -572,6 +573,34 @@ export function scratchDir(prefix) {
   const path = mkdtempSync(join(tmpdir(), prefix));
   scratch.add(path);
   return { path, keep: () => void scratch.delete(path) };
+}
+
+/** The characters that mean something else than themselves in a glob. */
+const GLOB = new Set("\\*?[]{}()|!+@");
+/** `path` as a glob that matches it alone. */
+const literally = (path) =>
+  Array.from(path, (c) => (GLOB.has(c) ? `\\${c}` : c)).join("");
+
+/**
+ * Narrows what Vitest would run for filters, which match any path that holds them, to the paths in `named`, files or
+ * directories. `listed` is the JSON of `vitest list --filesOnly`. Returns the files that run, the named paths that have none, and the
+ * arguments that leave out the other files.
+ */
+export function onlyNamed(listed, named) {
+  const files = [...new Set(JSON.parse(listed).map((entry) => entry.file))];
+  const under = (file, path) => {
+    const real = realpathSync(file);
+    const of = realpathSync(path);
+    return real === of || real.startsWith(`${of}${sep}`);
+  };
+  const wanted = files.filter((file) => named.some((p) => under(file, p)));
+  return {
+    wanted,
+    missing: named.filter((p) => !wanted.some((file) => under(file, p))),
+    exclude: files
+      .filter((file) => !wanted.includes(file))
+      .flatMap((file) => ["--exclude", literally(file)]),
+  };
 }
 
 /**

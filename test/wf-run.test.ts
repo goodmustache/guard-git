@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// wf/run.mjs: the child environment, child processes, the test lock, scratch directories and Vitest failures (GUARD-036).
+// wf/run.mjs: the child environment, child processes, the test lock, scratch directories (GUARD-036) and Vitest's output (GUARD-047).
 import {
   execFileSync,
   spawn,
@@ -17,7 +17,15 @@ import {
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { childEnv, failures, gh, git, run, tryGit } from "../wf/run.mjs";
+import {
+  childEnv,
+  failures,
+  gh,
+  git,
+  onlyNamed,
+  run,
+  tryGit,
+} from "../wf/run.mjs";
 import { testEnv } from "./helpers/env.ts";
 import { root } from "./helpers/repo.ts";
 import { removeTempDirs, tempDir } from "./helpers/temp.ts";
@@ -932,7 +940,7 @@ ${how === "exit" ? "" : "setTimeout(() => {}, 60_000);"}`,
   );
 });
 
-describe("failures [GUARD-036]", () => {
+describe("failures [GUARD-047]", () => {
   const OUTPUT = [
     " \u001b[31m❯\u001b[39m a.test.ts (3 tests | 2 failed) 5ms",
     "     × fails 4ms",
@@ -951,7 +959,7 @@ describe("failures [GUARD-036]", () => {
     "   Start at  14:44:17",
   ].join("\n");
 
-  it("[GUARD-036] gives the failing lines and the counts, without ANSI", () => {
+  it("[GUARD-047] gives the failing lines and the counts, without ANSI", () => {
     expect(failures(OUTPUT)).toEqual({
       lines: [
         " FAIL  a.test.ts > grp > fails",
@@ -968,7 +976,7 @@ describe("failures [GUARD-036]", () => {
     });
   });
 
-  it("[GUARD-036] gives the error of any name that follows a FAIL line", () => {
+  it("[GUARD-047] gives the error of any name that follows a FAIL line", () => {
     const output = [
       " FAIL  a.test.ts > s",
       "Unknown Error: plain string",
@@ -985,7 +993,7 @@ describe("failures [GUARD-036]", () => {
     );
   });
 
-  it("[GUARD-036] reports a run that found no test files", () => {
+  it("[GUARD-047] reports a run that found no test files", () => {
     const line = "No test files found, exiting with code 1";
     expect(failures(`\n${line}\n\nfilter: x\n`).lines).toEqual([line]);
     expect(
@@ -993,7 +1001,26 @@ describe("failures [GUARD-036]", () => {
     ).toEqual([]);
   });
 
-  it("[GUARD-036] has no lines for a passing run", () => {
+  it("[GUARD-047] has no lines for a passing run", () => {
     expect(failures(" Test Files  1 passed (1)\n").lines).toEqual([]);
+  });
+});
+
+describe("onlyNamed [GUARD-047]", () => {
+  it("[GUARD-047] leaves out the files that only hold a named path in theirs", () => {
+    const dir = tempDir("only-named-");
+    const at = (name: string) => join(dir, name);
+    mkdirSync(at("unit"));
+    mkdirSync(at("empty"));
+    const files = ["a.test.ts", "{x,}a.test.ts", "unit/b.test.ts"].map(at);
+    for (const file of files) writeFileSync(file, "");
+    const listed = JSON.stringify(files.map((file) => ({ file })));
+    expect(
+      onlyNamed(listed, [at("a.test.ts"), at("unit"), at("empty")]),
+    ).toEqual({
+      wanted: [at("a.test.ts"), at("unit/b.test.ts")],
+      missing: [at("empty")],
+      exclude: ["--exclude", at("\\{x,\\}a.test.ts")],
+    });
   });
 });

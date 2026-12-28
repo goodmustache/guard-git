@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 // `wf t`: the repository's tests under the test lock, with only their failures, counts and log printed (GUARD-038).
-import {
-  existsSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { errorForLog, escapeForLog } from "../log.mjs";
-import { failures, run as start, scratchDir, withTestLock } from "./run.mjs";
+import {
+  failures,
+  onlyNamed,
+  run as start,
+  scratchDir,
+  withTestLock,
+} from "./run.mjs";
 
 export const usage = "usage: wf t [files…] [-t name] [--timeout <seconds>]";
 
@@ -143,31 +143,6 @@ function summary(text, { code, signal }, { label, prefixed }) {
   return { lines: [...failing, ...counts], ran };
 }
 
-/** The characters that mean something else than themselves in a glob. */
-const GLOB = new Set("\\*?[]{}()|!+@");
-/** `path` as a glob that matches it alone. */
-const literally = (path) =>
-  Array.from(path, (c) => (GLOB.has(c) ? `\\${c}` : c)).join("");
-
-/**
- * Splits what Vitest would run for a package's filters, which match any path that holds them: the files that are a named one
- * or lie in a named directory, the others, and the named paths that have none.
- */
-function selection(listed, named) {
-  const files = [...new Set(listed.map((entry) => entry.file))];
-  const under = (file, path) => {
-    const real = realpathSync(file);
-    const of = realpathSync(path);
-    return real === of || real.startsWith(`${of}${sep}`);
-  };
-  const wanted = files.filter((file) => named.some((p) => under(file, p)));
-  return {
-    wanted,
-    others: files.filter((file) => !wanted.includes(file)),
-    missing: named.filter((p) => !wanted.some((file) => under(file, p))),
-  };
-}
-
 /**
  * Runs the tests of the repository at `root`: its `test` script, or `vitest run` on `files` (relative to `root`) in the packages
  * that hold them, within `timeout` seconds once the lock is held. Resolves `{ code, lines }`: the exit code and the lines to
@@ -275,8 +250,8 @@ export async function runTests({
             if (expired) break;
             continue;
           }
-          const { wanted, others, missing } = selection(
-            JSON.parse(readFileSync(json, "utf8")),
+          const { wanted, missing, exclude } = onlyNamed(
+            readFileSync(json, "utf8"),
             named,
           );
           for (const path of missing) {
@@ -286,13 +261,7 @@ export async function runTests({
             code ||= 1;
           }
           if (wanted.length === 0) continue;
-          args = [
-            ...vitest,
-            "run",
-            ...filters,
-            ...others.flatMap((file) => ["--exclude", literally(file)]),
-            ...pattern,
-          ];
+          args = [...vitest, "run", ...filters, ...exclude, ...pattern];
         }
         const result = await bun(args, dir, log);
         paths.push(log);
