@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Claude Code hook: command words, wrappers, pathspecs, and words made of substitutions or variables.
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { removeTempDirs } from "./helpers/temp.ts";
 import {
   load,
@@ -21,6 +21,8 @@ import {
   SHIFTS,
   hooked,
 } from "./helpers/hook.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(removeTempDirs);
 

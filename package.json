@@ -1,7 +1,7 @@
 {
   "name": "@goodmustache/guard-git",
   "private": true,
-  "version": "0.1.11",
+  "version": "0.2.0",
   "type": "module",
   "packageManager": "bun@1.5.0",
   "engines": {
@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "bun --bun vitest run",
+    "wf": "bun wf.mjs",
     "lint": "bun run --parallel --no-exit-on-error 'oxlint --type-aware' 'bun fmt --check'",
     "format": "bun fmt && oxlint --type-aware --fix && bun fmt",
     "typecheck": "tsrs --noEmit -p tsconfig.json",

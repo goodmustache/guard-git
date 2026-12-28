@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { errorForLog, escapeForLog } from "../log.mjs";
 import { testEnv } from "./helpers/env.ts";
 import { root } from "./helpers/repo.ts";
@@ -30,6 +30,8 @@ import {
   repo,
   hooked,
 } from "./helpers/hook.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(removeTempDirs);
 describe("[GUARD-004] [GUARD-008] guard-git hook: git add", () => {

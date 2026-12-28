@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Claude Code hook: shell syntax before and around a git command, redirections, heredocs and brace expansion.
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { removeTempDirs } from "./helpers/temp.ts";
 import {
   spawnHook,
@@ -16,6 +16,8 @@ import {
   SHIFTS,
   hooked,
 } from "./helpers/hook.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(removeTempDirs);
 

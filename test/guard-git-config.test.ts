@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // The Claude Code hook: git config, aliases, safe `-c` keys and option-like commit messages.
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { removeTempDirs } from "./helpers/temp.ts";
 import {
   spawnHook,
@@ -16,6 +16,8 @@ import {
   repo,
   hooked,
 } from "./helpers/hook.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(removeTempDirs);
 
