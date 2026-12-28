@@ -5,7 +5,7 @@ owner: goodmustache
 
 # guard-git
 
-guard-git is the Claude Code hook that stops a Bash command from committing a source PDF or `raw/` output, or from turning off the git hooks that refuse them. Hosts add it with `git subtree` at the fixed prefix `guard-git/` at their top level, so it is fixed, tested and tagged once. It also ships the hosts' shared spec tooling (GUARD-011 to GUARD-016) and workflow agents (GUARD-034). Tests in `test/` cite the IDs below as `[GUARD-NNN]`.
+guard-git is the Claude Code hook that stops a Bash command from committing a source PDF or `raw/` output, or from turning off the git hooks that refuse them. Hosts add it with `git subtree` at the fixed prefix `guard-git/` at their top level, so it is fixed, tested and tagged once. It also ships the hosts' shared spec tooling (GUARD-011 to GUARD-014 and GUARD-016) and workflow agents (GUARD-034). Tests in `test/` cite the IDs below as `[GUARD-NNN]`.
 
 ## Layout
 
@@ -17,9 +17,7 @@ forbidden.mjs                 export const forbidden = (path) => ...
 log.mjs                       export escapeForLog, errorForLog
 forbidden.d.mts, log.d.mts      type declarations for the two modules
 spec-check.mjs                the spec check (GUARD-011 to GUARD-014)
-stop-spec-check.mjs           the Claude Code Stop hook (GUARD-015)
 skills/spec-gap-audit/SKILL.md  the spec-gap-audit skill (GUARD-016)
-agents/spec-auditor.md        the spec-auditor agent (GUARD-016)
 agents/<name>.md              the six workflow agents (GUARD-034)
 wf.mjs                        the workflow commands' entry point (GUARD-036)
 wf/run.mjs, run.d.mts         what the commands share, and its type declarations
@@ -37,9 +35,9 @@ The host provides:
 - `scripts/repo-guard.mjs`, run by the githooks, accepting `--staged` and `--commits <rev-args>`; `--staged` reads `GIT_DIR`, `GIT_WORK_TREE` and `GIT_INDEX_FILE`, prints paths escaped and fails when git fails (GUARD-001); it imports `forbidden` from `../guard-git/forbidden.mjs`.
 - `scripts/cli.mjs`, re-exporting `escapeForLog` and `errorForLog` from `../guard-git/log.mjs`.
 - `scripts/setup-claude.sh`, setting `core.hooksPath` to `guard-git/githooks`.
-- `.claude/settings.json`: PreToolUse runs `guard-git/guard-git.mjs`; Stop runs `"${CLAUDE_PROJECT_DIR}/guard-git/stop-spec-check.mjs"` behind the host's hardened Bun prefix (`BUN_OPTIONS`, `BUN_INSPECT`, `BUN_INSPECT_PRELOAD`, `BUN_INSPECT_CONNECT_TO` unset; `--no-env-file`; an empty temporary file as `--config` and `--tsconfig-override`), followed by `spec:check`'s options.
+- `.claude/settings.json`: PreToolUse runs `guard-git/guard-git.mjs`.
 - `docs/specs/*.md` (or the spec file the host names), its living specs in GUARD-011's format.
-- a `package.json` script `spec:check` running `bun guard-git/spec-check.mjs` with the host's options, such as `--refs` (GUARD-012); the skill and agent run it as `bun run spec:check`. The Stop command repeats those options after the hook's path, so the hook checks what `spec:check` checks (GUARD-015).
+- a `package.json` script `spec:check` running `bun guard-git/spec-check.mjs` with the host's options, such as `--refs` (GUARD-012); the skill runs it as `bun run spec:check`.
 - a `package.json` script `wf` running `bun guard-git/wf.mjs`, the workflow commands (GUARD-036).
 - a `bunfig.toml` whose `[fmt].ignorePatterns` names `guard-git/` (GUARD-032), so `bun fmt` leaves the subtree as released.
 - committed symbolic links (mode 120000), so the skill and agents load under their own names with no install step:
@@ -47,7 +45,6 @@ The host provides:
   | Link                               | Target                                     |
   | ---------------------------------- | ------------------------------------------ |
   | `.claude/skills/spec-gap-audit`    | `../../guard-git/skills/spec-gap-audit`    |
-  | `.claude/agents/spec-auditor.md`   | `../../guard-git/agents/spec-auditor.md`   |
   | `.claude/agents/corpus-runner.md`  | `../../guard-git/agents/corpus-runner.md`  |
   | `.claude/agents/fix-wave.md`       | `../../guard-git/agents/fix-wave.md`       |
   | `.claude/agents/implementer.md`    | `../../guard-git/agents/implementer.md`    |
@@ -248,7 +245,7 @@ The host provides:
 
 - **[GUARD-009]** The hook exits 2 (blocking the tool call) with one stderr line, `Blocked by guard-git/guard-git.mjs: ` and the reason; otherwise it exits 0 and prints nothing. Paths, the `core.hooksPath` value and git's own error output are printed through `escapeForLog` (GUARD-003).
   - Input that is not JSON with a string `tool_input.command`, an error inside the hook, or a module it can't load (`./log.mjs` or `./forbidden.mjs` beside it, missing or broken) blocks a command containing `git`, printing the error through `errorForLog` as one escaped line after `guard-git failed, so this git command is blocked: `. A command without `git` still runs, so a broken module can be repaired.
-  - `guard-git.mjs` is one of three entry points, with `spec-check.mjs` (GUARD-012) and `stop-spec-check.mjs` (GUARD-015). It imports only `node:` modules statically, loads `./log.mjs` and `./forbidden.mjs` with `import()` inside its top-level `try`, and quotes errors with its own copy of `escapeForLog`'s quoting until `log.mjs` has loaded. Its `if (import.meta.main)` block catches any error from its main work and prints it through `errorForLog`.
+  - `guard-git.mjs` is one of three entry points, with `spec-check.mjs` (GUARD-012) and `wf.mjs` (GUARD-036). It imports only `node:` modules statically, loads `./log.mjs` and `./forbidden.mjs` with `import()` inside its top-level `try`, and quotes errors with its own copy of `escapeForLog`'s quoting until `log.mjs` has loaded. Its `if (import.meta.main)` block catches any error from its main work and prints it through `errorForLog`.
   - It exports `check(command, projectDir)`, `verdict(command, checker)` and `decide(input, checker)`; `decide` passes the input's `tool_input.command`, and its `cwd` when present, to the checker.
   - **Not covered:** guard-git catches mistakes, not deliberate bypasses; the local hooks are best-effort and the host CI's per-commit repo-guard is the gate. A shell can still turn them off through:
     - a command shadowed by a same-named script or function (`./ls`, `ls() { … }`); a compound command in a pipe (`… | if …; then …; fi`); `eval`; `sh -c`;
@@ -264,7 +261,7 @@ The host provides:
 - **[GUARD-010]** A test under `test/` enforces GUARD-011's definition, citation and uniqueness rules on `docs/spec.md` and the tests under `test/` (with `--skip none`, test files anywhere in the repository), and GUARD-013's reference rules on `docs/spec.md`: it fails on an ID cited as `[GUARD-NNN]` but not defined by a `- **[GUARD-NNN]**` bullet, defined twice, or cited by no test, and when `docs/spec.md` holds U+2028, U+2029 or DEL. The test runs `spec-check` with the options of this repository's `package.json` script `spec:check` (`--specs docs/spec.md --skip none --refs README.md`), which the script must define because the skill runs `bun run spec:check`. Code scans read every `.mjs`, `githooks/*` and `test/**/*.ts`, and fail when:
   - a regular expression is built from text: a `RegExp(` argument, or a `match`, `matchAll` or `search` argument, that is not a literal, an all-caps `const` holding one, or the `source` of a constant regex literal. No escaping helper is trusted; a hand-written escape or a one-pass removal of a tag, link or comment is flagged;
   - a child process of a test or a fixture is started without an `env` option built by name (`testEnv(...)` or an object literal), the whole of `process.env` or `process` is used as a value, or Bun is started without `--no-env-file`;
-  - code outside the tests reads an environment variable other than: `guard-git.mjs`'s `CLAUDE_PROJECT_DIR`, `HOME` and `PATH`; `stop-spec-check.mjs`'s `CLAUDE_PROJECT_DIR`, `DO_NOT_TRACK`, `HOME` and `PATH`; a fixture's `repo-guard.mjs`'s `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `HOME` and `PATH`; and `wf/run.mjs`'s, which alone reads the environment for the workflow commands: the names GUARD-036 lists as passed on (`LANG` and each `LC_*` by name, `TMPDIR`), and, computed, the `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs;
+  - code outside the tests reads an environment variable other than: `guard-git.mjs`'s `CLAUDE_PROJECT_DIR`, `HOME` and `PATH`; a fixture's `repo-guard.mjs`'s `GIT_DIR`, `GIT_INDEX_FILE`, `GIT_WORK_TREE`, `HOME` and `PATH`; and `wf/run.mjs`'s, which alone reads the environment for the workflow commands: the names GUARD-036 lists as passed on (`LANG` and each `LC_*` by name, `TMPDIR`), and, computed, the `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` pairs;
   - a file other than `README.md` names the old hook directories `.git` + `hooks` or `.claude/` + `hooks`;
   - `forbidden.mjs` or `log.mjs` imports anything.
 
@@ -356,24 +353,11 @@ The host provides:
 
 - **[GUARD-014]** spec-check fails when a local requirement exceeds 800 words: ERROR `<ID> (<file>) has <n> words, over the 800-word budget`. A requirement runs from its definition line to the line before the next definition line, the next ATX heading outside a code fence, or the end of its file. A word is a maximal run of non-whitespace characters, the `- **[<ID>]**` marker included.
 
-### GUARD-015: the Stop hook
+### GUARD-016: the spec-gap-audit skill
 
-- **[GUARD-015]** `stop-spec-check.mjs` (`guard-git/stop-spec-check.mjs` in a host) is a Claude Code Stop hook that reports a failing spec check to Claude and never blocks stopping.
-  - It reads JSON from stdin. When `stop_hook_active` is `true` it exits 0 with no output and runs nothing, not even loading `./log.mjs`; input that is not JSON is ignored and the check runs.
-  - It runs `./spec-check.mjs` (beside itself) with its own arguments (`process.argv.slice(2)`, the host's Stop command repeating `spec:check`'s options, such as `--refs CLAUDE.md docs/versioning.md`) and then `--quiet`, in `CLAUDE_PROJECT_DIR` (else, when it is unset or empty, the current directory), as `process.execPath --no-env-file --config=<f> --tsconfig-override=<f> <spec-check> <arguments> --quiet`, where `<f>` is an empty file in a new temporary directory outside the tree, removed afterwards. The child's environment holds only `PATH`, `HOME` and, when set, `DO_NOT_TRACK`.
-  - spec-check exits 0: no output, exit 0.
-  - spec-check exits non-zero or is killed: stdout is one JSON object `{"systemMessage": <text>}`, `<text>` being `spec:check is failing — specs and tests are out of sync. Run the spec-gap-audit skill.`, a line break, and the first 15 lines of the child's trimmed stdout and stderr; exit 0.
-  - Any error (spawn failure, a missing or broken `./log.mjs`) prints one line on stderr, `stop-spec-check: ` and the error through `errorForLog`, and exits 1, which Claude Code shows without blocking. It never exits 2.
-  - Loading is as in GUARD-012. Its environment reads are `CLAUDE_PROJECT_DIR`, `DO_NOT_TRACK`, `HOME` and `PATH` (GUARD-010).
+- **[GUARD-016]** `skills/spec-gap-audit/SKILL.md` is a content-only file a host loads through its symbolic link (Host contract). It names no `.claude/` path or `scripts/spec-check.mjs`, and runs the spec check as `bun run spec:check`.
 
-### GUARD-016: the spec-gap-audit skill and spec-auditor agent
-
-- **[GUARD-016]** `skills/spec-gap-audit/SKILL.md` and `agents/spec-auditor.md` are content-only files a host loads through its symbolic links (Host contract). Neither names a `.claude/` path or `scripts/spec-check.mjs`; both run the spec check as `bun run spec:check`.
-
-  | File  | Front matter                                                                                                                                                                                                                                                                                                                                                                                                            |
-  | ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | skill | `name: spec-gap-audit`; a `description` saying it audits the branch for gaps between `docs/specs` and the code and tests, for use before finishing a feature or bug fix, before opening a PR, or when asked whether specs and code agree; `allowed-tools: Read Grep Glob Bash(git diff *) Bash(git log *) Bash(git status *) Bash(git show *) Bash(git ls-files *) Bash(bun run spec:check) Bash(bun run spec:check *)` |
-  | agent | `name: spec-auditor`; a `description` saying it is a read-only auditor of the branch against `docs/specs`, used proactively after a feature or bug fix and before opening a PR; `tools: Read, Grep, Glob, Bash`; `model: sonnet`; `skills: spec-gap-audit`                                                                                                                                                              |
+  - **Front matter:** `name: spec-gap-audit`; a `description` saying it audits the branch for gaps between `docs/specs` and the code and tests, for use before finishing a feature or bug fix, before opening a PR, or when asked whether specs and code agree, and to skip it when no source file and no requirement changed; `allowed-tools: Read Grep Glob Bash(git diff *) Bash(git log *) Bash(git status *) Bash(git show *) Bash(git ls-files *) Bash(bun run spec:check) Bash(bun run spec:check *)`.
   - **Skill steps:** the specs are `docs/specs/*.md`, or the spec file the host names (guard-git: `docs/spec.md`).
     1. Collect the change: `git diff --stat origin/main...HEAD` and `git diff origin/main...HEAD`; with uncommitted changes, also `git status` and `git diff`. A base ref from the caller replaces `origin/main`. A full audit (the caller asks for the whole spec, or there is no diff) skips this step and step 3 and goes from every requirement to its tests (step 4).
     2. Run `bun run spec:check`; record every ERROR and warning.
@@ -383,8 +367,7 @@ The host provides:
     6. For each cross-repo reference, read the target requirement and confirm it states the cited fact, following an index parent to its children.
     7. Classify each gap as: Unspecced behaviour, Spec drift, Untested requirement, Cited, not checked, Mis-tagged citation, Orphan spec change (acceptable only if purely editorial), Stale ID, Broken reference (a GUARD-013 ERROR, or a reference whose target doesn't state the cited fact), or Design doc mismatch (a `docs/superpowers/specs/*-design.md` promised a requirement the living specs lack).
     8. Report a table `Gap type | Severity | File:line | ID | Evidence | Suggested fix`, with Severity one of Critical, Important or Minor; the table may be long. End with the verdict `IN SYNC` or `GAPS FOUND (n)`, with the counts by severity.
-  - The skill edits no file; it proposes spec text for unspecced behaviour. The agent and skill return the report as text unless the caller names an output path.
-  - **Agent body:** it never edits files; it follows the `spec-gap-audit` skill, named as a skill and not by path, after reading `docs/specs/README.md`, or the spec file the host names when there is none; its Bash use is limited to `git diff`, `git log`, `git status`, `git show`, `git ls-files` and `bun run spec:check`; each gap gives the file and line, its severity, the ID or a proposed new ID, and proposed wording in the spec bullet format; it ends with `IN SYNC` or `GAPS FOUND (n)` and the counts by severity; it follows the skill's base-ref handling and its full-audit mode.
+  - The skill edits no file; it proposes spec text for unspecced behaviour. It returns the report as text unless the caller names an output path.
 
 ### GUARD-030: Dependabot
 
@@ -421,7 +404,7 @@ The host provides:
 
 ### GUARD-034: the workflow agents
 
-- **[GUARD-034]** `agents/` holds, besides `spec-auditor.md`, six content-only agent files that a host loads through its symbolic links (Host contract). Telescope's `docs/workflow.md` says when to dispatch each. None names a `.claude/` path or a home directory, and the last rule of each is to reply with a short report whose details are in the report file. Front matter beyond the table is a `color` for each, `autoCompactWindow` for the three that run long (`corpus-runner`, `fix-wave`, `implementer`), `omitClaudeMd` for `corpus-runner` and a one-hour `cacheTtl` for the three reviewers; none sets a permission mode.
+- **[GUARD-034]** `agents/` holds six content-only agent files that a host loads through its symbolic links (Host contract). Telescope's `docs/workflow.md` says when to dispatch each. None names a `.claude/` path or a home directory, and the last rule of each is to reply with a short report whose details are in the report file. Front matter beyond the table is a `color` for each, `autoCompactWindow` for the three that run long (`corpus-runner`, `fix-wave`, `implementer`), `omitClaudeMd` for `corpus-runner` and a one-hour `cacheTtl` for the three reviewers; none sets a permission mode.
 
   | Agent            | Job                                                                     | Model, effort, `maxTurns` | Tools                                |
   | ---------------- | ----------------------------------------------------------------------- | ------------------------- | ------------------------------------ |
@@ -432,6 +415,7 @@ The host provides:
   | `rules-reviewer` | checks a document's rules claims against the rulebooks                  | `sonnet`, `high`, 60      | `Read, Grep, Glob, Bash, Write`      |
   | `task-reviewer`  | reviews one task's diff                                                 | `sonnet`, `medium`, 60    | `Read, Grep, Glob, LSP, Bash, Write` |
   - The four without `Edit` never edit what they check; `Write` is for their report file, which is all a reviewer writes. The reviewers report only findings backed by evidence.
+  - No agent file's instructions name a code navigation tool; the host's instructions choose it.
   - `fix-wave` and `implementer` write a failing test before each behaviour change, dispatch no subagent and never push.
   - `corpus-runner` and `rules-reviewer` never open PDFs in a `Supplement` folder and read only the Chronicle pages of Society scenarios. `corpus-runner` never commits `raw/`.
 
