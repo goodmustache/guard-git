@@ -466,9 +466,16 @@ The host provides:
 
 ### `GUARD-039`: mutate
 
-### `GUARD-040`: commit
+### GUARD-040: commit
 
-### `GUARD-041`: wt
+- **[GUARD-040]** `wf commit` commits named paths on a branch, unsigned, with the git hooks on: `wf commit -F <message file|-> <paths…>`, or `wf commit --fixup <sha> <paths…>`. Exactly one of `-F` and `--fixup` and at least one path, or the usage and exit 2. A refusal or a failed step prints one `refused:` line and exits 1.
+  - Before anything changes it refuses: a detached HEAD, the branch `main`, a merge in progress, a path (taken literally) that neither exists nor is a deleted file of HEAD, and anything staged outside the paths.
+  - It stages the paths, deletions included, and refuses when they hold no change. It runs the host's `scripts/repo-guard.mjs --staged` as the pre-commit hook does, and prints `guard: ok`, or `guard: skipped` when the host has none. It commits with `commit.gpgsign=false`. When a step up to and including the commit fails, the index is put back as it was. SIGINT, SIGTERM or SIGHUP in these steps is held until the running one ends: nothing is committed after it, the index is put back unless the commit was made, and the signal is raised again. SIGKILL can leave the paths staged. A commit counts as made only when HEAD reads differently: a failed read is tried 3 times, and then the index is left as it is, which it says.
+  - A fixup target must be a commit in `origin/main..HEAD` whose subject does not start with `fixup!`, `squash!` or `amend!`, and no merge may be reachable from HEAD and not from the target's parents: a target that is a merge or lies below one, such as a subtree merge, is refused. Every other change to a tracked file must be committed or set aside (nothing is stashed); untracked files may stay.
+  - After the fixup commit it autosquashes onto the target's parent, never further back, so no merge is rewritten. The rebase runs in a temporary detached worktree, so this worktree's files and index are not written, and that worktree is removed on every exit, signals included (SIGKILL excepted). When the rebased HEAD has the fixup commit's tree, the branch is moved to it with one `git update-ref` that expects the fixup commit, which runs the reference-transaction hook. It exits 1 with the fixup commit left on the branch when the rebase stops (naming the conflicting files), the trees differ, or the branch cannot be moved. After moving the branch it prints the commits of `origin/main..HEAD` and the status.
+  - Output is a line per step, with the last lines of a failed step and the path of a log of the commands' whole output; after the commit line, the committed files, at most 20, then a count of the rest.
+
+### GUARD-041: wt
 
 ### `GUARD-042`: ship
 
