@@ -560,7 +560,13 @@ The host provides:
   - The pull request's body holds a merge description as GUARD-042 requires. When GitHub reports the author as Dependabot (`app/dependabot`), none is required: the pull request's title is the subject and the body file is empty. The subject holds no control or format character.
   - It writes the merge description after the first line to a file that stays, and prints the subject and, for the maintainer, `gh pr merge <pr> -R <repo> --merge --match-head-commit <sha> --subject "<first line> (#<pr>)" --body-file <file>`, each argument quoted for a POSIX shell.
 
-### `GUARD-044`: ci-fail
+### GUARD-044: ci-fail
+
+- **[GUARD-044]** `wf ci-fail <pr|run id> [--pr|--run]` prints the failing lines of the failed jobs. A number of up to 7 digits is a pull request and a longer one a workflow run; `--pr` and `--run` say which. Exit 2 and the usage for any other arguments; exit 1 when a query or a job's log cannot be read, when a job or check was cancelled, or when a run has no job and did not conclude in success; 0 otherwise.
+  - The failed jobs of a run are those that failed, timed out or failed to start; of a pull request, those of its failed checks. A check that is no workflow job is printed with its link. Cancelled jobs or checks, and those still pending, are counted. For a run without jobs it prints the run's conclusion.
+  - Each job gets a heading, the lines of its failed steps' log (the whole log when that is empty) that report a failure, without the job and step columns, timestamps and ANSI codes (also written as `^[`), leaving out the lines of the step's script and of passing tests, and the path of a file that stays, holding the log.
+  - At most 40 lines of 300 characters are shown per job, and the rest counted. When no line reports a failure, or only exit lines do (the runner's `Process completed with exit code`, Bun's `error: script "<name>" exited with code`), the last 15 are shown.
+  - Names and lines are escaped (GUARD-003).
 
 ### GUARD-045: showing requirements
 
