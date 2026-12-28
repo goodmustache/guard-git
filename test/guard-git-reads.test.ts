@@ -2,7 +2,7 @@
 // The Claude Code hook: globs, readers, ignore rules, interpreters and read-only git subcommands.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { removeTempDirs } from "./helpers/temp.ts";
 import {
   spawnHook,
@@ -11,6 +11,8 @@ import {
   SAME_INPUT,
   hooked,
 } from "./helpers/hook.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(removeTempDirs);
 

@@ -3,11 +3,13 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { testEnv } from "./helpers/env.ts";
 import { root } from "./helpers/repo.ts";
 import { cites, def, project, spec } from "./helpers/spec-project.ts";
 import { removeTempDirs, tempDir } from "./helpers/temp.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 afterAll(removeTempDirs);
 

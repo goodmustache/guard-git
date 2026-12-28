@@ -2,8 +2,10 @@
 // Formatting (GUARD-032).
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { listedFiles, root } from "./helpers/repo.ts";
+
+vi.setConfig({ testTimeout: 30_000 });
 
 // The tests run under `bun --bun`, which provides `Bun` with its TOML and YAML parsers; the project does not depend on `@types/bun`.
 const { TOML, YAML } = (

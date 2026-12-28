@@ -561,4 +561,8 @@ The host provides:
   - **`--tests`:** after the text, `tests:` and one `<file>:<line>` per line of a test file (GUARD-011) that cites `[<ID>]`, or for a ruling names it, in the repositories and their `guard-git` subtrees; `none` when there is none.
   - **Exit status:** 0; 1 when an ID is unknown, each one printed as `wf show: unknown ID <ID>` through `err` and the others shown; 2 for a usage error (no ID, an unknown option, a `--sibling` without `<repo>=<dir>`), which prints `usage`.
 
-### `GUARD-046`: process time limits
+### GUARD-046: process time limits
+
+- **[GUARD-046]** A test file that starts processes sets a 30 s limit with `vi.setConfig({ testTimeout: 30_000 });` at the start of a line, because a child process on a loaded machine can outlast Vitest's 5 s default.
+  - A file starts processes when it, or a file it reaches through relative imports (followed transitively), imports `child_process` (with or without `node:`; statically, with `import()` or with `require()`) or names `Bun.spawn`, `Bun.spawnSync` or `Bun.$`.
+  - `test/time-limits.test.ts` checks every `*.test.ts` under `test/`, in time linear in the size of the files it reads. It reads text, so a spelling in a comment or string counts; a test file that only spells one is exempt by name, with the reason.
