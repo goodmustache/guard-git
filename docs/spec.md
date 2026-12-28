@@ -477,6 +477,21 @@ The host provides:
 
 ### GUARD-041: wt
 
+- **[GUARD-041]** `wf wt` creates, shows and removes worktrees across the workspace's repositories: `wf wt status [slug] [--prs]`, `wf wt new <slug> [repos…]`, `wf wt rm <slug> [repos…] [--discard-ignored]`. A slug is a letter or digit followed by letters, digits, `.`, `_` or `-`. Bad arguments print the usage and exit 2.
+  - The workspace is the directory holding the main checkout of the current repository (the parent of `git rev-parse --git-common-dir`), also from a linked worktree. Its repositories are its directories with a `.git` directory; `repos` names some of them (default: all), and an unknown name exits 1. A repository's worktree for a slug is `<workspace>/worktrees/<repo>-<slug>`.
+  - `status` prints a line for each repository's checkout and worktrees, or only the slug's worktrees: directory, branch or `detached`, head, commits ahead of and behind `origin/main` as last fetched, changed files (untracked ones included) and unsigned commits (those of `origin/main..HEAD` without a signature header). `--prs` adds each open pull request (with a slug, the one from that branch) with its checks counted as ok, failed or pending; when `gh` fails it says so and exits 1.
+  - `new` fetches `origin` in every repository first. When one has no `origin/main`, has the worktree's directory, or has a branch that is `<slug>` or lies under `<slug>/` in any letter case, it creates nothing in any. Else each gets a worktree on a new branch `<slug>` at `origin/main`, without an upstream, and `bun install --frozen-lockfile` when it has a `package.json`. A failure is reported, the other repositories continue, and it exits 1.
+    - `scripts/setup-claude.sh` is never run: it writes `core.hooksPath` to the git config all worktrees share and installs tools and plugins for the user. Where the script exists, the output says that `core.hooksPath` is already `guard-git/githooks`, or prints the command that runs it.
+  - `rm` takes, without `repos`, the repositories that have the slug's worktree; none at all exits 1. It checks every one before removing anything, and removes nothing when any is refused: there is no linked worktree of that repository at the path (a main checkout or a clone is none), it is locked, the command runs inside it, `git fetch origin` fails, its HEAD is not in `origin/main`, or it has uncommitted or untracked files.
+  - It also refuses, with or without `--discard-ignored`, what may be the only copy of work:
+    - an operation in progress: a rebase, `git am`, merge, cherry-pick, revert, bisect, notes merge or sequencer state;
+    - an index entry marked skip-worktree or assume-unchanged (so any sparse checkout), which hides changes from `status`;
+    - a `.git` file or directory below its root and outside `node_modules` (a nested repository, worktree or initialized submodule), files in the directory of a submodule without one, or submodule repositories in its git directory;
+    - refs of its own, under `refs/worktree/` or `refs/rewritten/`.
+  - It refuses ignored files unless `--discard-ignored` is given. Exempt are those under a directory `node_modules`, `dist`, `build`, `.svelte-kit`, `.cache`, `coverage`, `test-results`, `playwright-report`, `__pycache__`, `_site` or `_out` that sits beside a tracked `package.json`; nothing under a directory `raw` is. The first 20 others are listed and the rest counted, both when refusing and when the option deletes them, and the log names them all.
+    - It removes each worktree with `git worktree remove` and deletes its local branch (never `main`) with `git branch -d`, after setting the branch's upstream to `origin/main`, the branch `-d` then compares with. It never forces either and never deletes a remote branch.
+  - Not checked: commits that only a reflog of the worktree or of the deleted branch still names (amended, rebased away, or left from a detached HEAD), the worktree's own config (`config.worktree`), which goes with it, and repositories under `node_modules` or bare ones under an exempt directory. Stashes belong to the repository and are kept.
+
 ### `GUARD-042`: ship
 
 ### `GUARD-043`: land
