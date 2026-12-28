@@ -548,7 +548,17 @@ The host provides:
   - Pull request: when one from this repository is open for the branch, it prints its URL and the `gh pr edit` command that sets the title and description; otherwise it opens one against `main` and prints its URL.
   - One line is printed per step. A failed signing, guard or push also shows its last lines and the path of its whole output. Text from git, GitHub and files is escaped (GUARD-003).
 
-### `GUARD-043`: land
+### GUARD-043: land
+
+- **[GUARD-043]** `wf land <pr> [--timeout <minutes>] [--interval <seconds>]` checks that a pull request may be merged and prints the command that merges it. It never merges. Exit 2 and the usage for any other arguments; exit 1 and one `land:` message when a check fails or cannot be made.
+  - The pull request is open, not a draft and based on `main`.
+  - It reads the pull request's checks every `--interval` seconds (15) for at most `--timeout` minutes (30), until there is at least one, none is pending and every check that the rules of `main` require is among them. A failed or cancelled check fails at once; a timeout names the pending and missing checks. Both options are positive numbers, `--timeout` a finite one, and each GitHub call has a time limit.
+  - The head must not have moved meanwhile.
+  - CodeQL reports 0 open alerts for `refs/pull/<pr>/merge`. A query that fails or returns no list is a failure.
+  - The head is not behind `main`, and GitHub verifies the signature of every commit of the pull request. A list shorter than the pull request's commit count is a failure.
+  - On the pull request's branch of this repository, the local HEAD equals the pull request's head; elsewhere the line says it was not compared.
+  - The pull request's body holds a merge description as GUARD-042 requires. When GitHub reports the author as Dependabot (`app/dependabot`), none is required: the pull request's title is the subject and the body file is empty. The subject holds no control or format character.
+  - It writes the merge description after the first line to a file that stays, and prints the subject and, for the maintainer, `gh pr merge <pr> -R <repo> --merge --match-head-commit <sha> --subject "<first line> (#<pr>)" --body-file <file>`, each argument quoted for a POSIX shell.
 
 ### `GUARD-044`: ci-fail
 
