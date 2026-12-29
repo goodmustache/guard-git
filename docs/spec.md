@@ -21,6 +21,7 @@ scope.mjs                     export arrowEnd, closing, expressionEnd, functionH
 shell-env.mjs                 export shellScriptEnvReads (GUARD-050)
 source.d.mts, scope.d.mts, shell-env.d.mts
                               type declarations for the three scanner modules
+oxlint-scanner.mjs            the Oxlint plugin with the rule guard-git/scanner-agrees (GUARD-051)
 spec-check.mjs                the spec check (GUARD-011 to GUARD-014)
 skills/spec-gap-audit/SKILL.md  the spec-gap-audit skill (GUARD-016)
 agents/<name>.md              the six workflow agents (GUARD-034)
@@ -31,7 +32,7 @@ test/                         guard-git's tests
 docs/spec.md                  this spec
 ```
 
-Subtree code reaches its own files by relative path (`./log.mjs`) and host files only through the host contract. `forbidden.mjs`, `log.mjs`, `source.mjs`, `scope.mjs` and `shell-env.mjs` import nothing, so a host can load them without the subtree's dependencies.
+Subtree code reaches its own files by relative path (`./log.mjs`) and host files only through the host contract. `forbidden.mjs`, `log.mjs`, `source.mjs`, `scope.mjs` and `shell-env.mjs` import nothing, so a host can load them without the subtree's dependencies. `oxlint-scanner.mjs` imports only `scope.mjs` and `source.mjs`, for the same reason.
 
 ## Host contract
 
@@ -610,3 +611,15 @@ The host provides:
 - **[GUARD-050]** `shell-env.mjs` exports `shellScriptEnvReads(source)`: the names a shell script reads, sorted by code units, each once. A read is each `$NAME`, `${NAME…}`, `${#NAME}`, `${!NAME}`, name inside `(( ))` or `$(( ))` and `NAME+=`, for a name other than `_`, outside comments, single-quoted and `$'…'` text, escaped characters and the body of a here-document whose delimiter word has a quote or backslash (`<<'EOF'`, `<<"EOF"`, `<<\EOF`), unless an assignment of that name is in effect where the read occurs. The body of a here-document with an unquoted delimiter (`<<EOF`, or `<<-EOF`, which strips leading tabs) reads like double-quoted text, in which `'`, `"` and `#` are plain characters, and nothing in a here-document's body assigns.
   - An assignment counts only as a whole command (`NAME=value`, `NAME[i]=value` or `NAME+=value`, several in a row, which a comment may follow, also as the first command of a `case` arm), as such a word after `local`, `export`, `readonly`, `declare` or `typeset` (a bare name there, as in `export NAME`, assigns nothing), or as a name after `read` or `for`. Each of those words counts only where a command starts (at the start of a line, after `;`, `&`, `|` or `(`, after a reserved word such as `then` or `do` or a `{`, after a `case` pattern's `)`, or after the `NAME=value` words that start a command), so `echo read NAME` assigns nothing, and a `NAME=value` before a command word or as an argument assigns nothing. A read in an assignment's own value, as in `NAME=${NAME:-default}`, counts.
   - An assignment is in effect from its end to whichever comes first of the closing paren of the innermost `( )` or `$( )` around it, the end of its element of a pipeline of two or more commands (joined by `|` or `|&`, not `||`) and the end of a list item run with `&` (not the `&` of `&&`, `;&`, `<&`, `>&` or `&>`), since those run in a subshell, or to the end of the script if there is none (`(( ))` and `$(( ))` are not subshells, and the parens of a pattern of `case WORD in … esac`, nested or inside `$( )`, are not matched). One under `local`, or under `declare` or `typeset` without `-g`, inside a function body (`name() { … }`, `function name { … }` or `function name() { … }`) is in effect only to the end of that body.
+
+### GUARD-051: the scanner lint rule
+
+- **[GUARD-051]** `oxlint-scanner.mjs` is an Oxlint plugin named `guard-git` whose one rule, `scanner-agrees`, compares `lex` (GUARD-048) and `scope.mjs` (GUARD-049) with Oxlint's tokens and syntax tree and reports each place where they differ, because a static scan can miss code there without a sign. The author then writes the code another way. It imports only `scope.mjs` and `source.mjs`.
+  - It checks files whose name ends in `.js`, `.jsx`, `.ts` or `.tsx`, or one of these with a `c` or `m` after the dot, and tokenizes each once. It ignores any other file Oxlint parses, such as a Svelte component.
+  - It reports an end that the scanner puts too early or too late, and says which. White space, comments and the parentheses around a value make no difference, nor does the `;` that ends a loop body:
+    - the value of a `const`, `let` or `var` declaration, of an object literal's property and of an assignment (`=`, `+=` and the like), against `expressionEnd`;
+    - the body of an arrow function, with or without braces, against `arrowEnd`;
+    - the body of a `for` statement without braces, against `statementEnd`.
+  - It compares every token with `masked`, which must hold a string (a quoted JSX attribute value too), a regular expression or a piece of template text as its delimiters with only white space between them, and any other token unchanged. Consecutive tokens that differ get one report, at the first of them.
+  - This repository's `.oxlintrc.json` loads the plugin through `jsPlugins` and sets the rule to `error`. JS plugins are alpha in Oxlint, so a test runs that config with the installed Oxlint on code the scanner misreads (`a < b, c > [d]`, whose `< b, c >` it takes for type arguments) and expects the report.
+  - **Limit:** it doesn't check the default values of parameters and patterns, the values of class fields and enum members, or the text between JSX tags; it does check the code after that text. Nor does it compare the declaration `resolve` finds with the one JavaScript's scoping gives.
