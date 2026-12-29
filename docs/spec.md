@@ -17,7 +17,7 @@ forbidden.mjs                 export const forbidden = (path) => ...
 log.mjs                       export escapeForLog, errorForLog
 forbidden.d.mts, log.d.mts      type declarations for the two modules
 source.mjs                    export lex, callArgs, splitTop (GUARD-048)
-scope.mjs                     export closing, expressionEnd, functionHead, initializerStart, resolve (GUARD-049)
+scope.mjs                     export arrowEnd, closing, expressionEnd, functionHead, initializerStart, resolve, statementEnd (GUARD-049)
 shell-env.mjs                 export shellScriptEnvReads (GUARD-050)
 source.d.mts, scope.d.mts, shell-env.d.mts
                               type declarations for the three scanner modules
@@ -585,20 +585,22 @@ The host provides:
 ### GUARD-049: name resolution
 
 - **[GUARD-049]** `scope.mjs` answers which declaration of a name a use at a given offset sees, by JavaScript's scoping, over `lex`'s output (GUARD-048).
-  - `closing(masked, open)`: the offset after the bracket closing the one at `open`, or the text's length when none does.
-  - `expressionEnd(masked, start)`: the offset of the first `;`, `,`, line break or unopened closing bracket outside the brackets opened from `start`, or the text's length. A line break doesn't end an expression when the line ends in `=>`, one of `=+-*/%&|^<>!~?:.`, `in`, `instanceof`, `typeof`, `await`, `void` or `new` (but not in `++` or `--`), or when the next line starts with one of `.?:=&|*%^+-` (but not `...`, `++` or `--`), `in`, `instanceof`, `as` or `satisfies`.
-  - `functionHead(masked, close)`: for a parameter list closing just before `close`, `type`, the range of its return type from the `:` (empty, at what follows the parameters, when it has none), and `body`, the offset after its `=>` or of its `{`; `undefined` when no body follows. A `return`, `throw`, `try`, `do`, `yield`, `let`, `const` or `var` after the `:` is a `case`'s statement, not a type.
-  - `initializerStart(masked, from)`: where the initializer of a name declared just before `from` starts, past an optional type and the `=`, at any distance; `undefined` when there is none.
-  - `resolve(lexed, name, at)`: of the declarations of `name` whose scope holds `at`, the innermost; `undefined` when none does, or when two share the innermost scope. It returns the declaration's `kind` (`const`, `let`, `var`, `parameter`, `import`, or `declaration` for a function or class), its `scope` as `[start, end)` and, for `const`, `let` or `var` directly before the name with a value, its `init` text.
-    - `const`, `let`, functions and classes are scoped to their block or `for` statement, `var` to its function or class's `static` block, an import to the file, and a parameter to its parameter list and body. The words that declare a name may be any distance apart.
+  - `closing(masked, open)`: the offset after the bracket closing the one at `open`, else the text's length.
+  - `expressionEnd(masked, start)`: the offset of the first `;`, `,`, unopened closing bracket or line break ending the statement, or the text's length. Brackets, type lists, templates and function and class heads are passed whole. A line break ends no expression after an operator or a word taking a value (`typeof`, `as`), nor before what only continues one. After a value, a `/` divides.
+  - `arrowEnd(lexed, from)`: the end of the arrow function body after the `=>` ending at `from`: its block, or its expression up to the `:` of a conditional around it.
+  - `statementEnd(lexed, from)`: the end, past its `;`, of the statement at or after `from`, one that can be a body, not a declaration: a block, an expression with its commas, or a control statement with its clauses.
+  - `functionHead(masked, close)`: for a parameter list closing just before `close`, `type`, the range of its return type from the `:` (empty, at what follows the parameters, when it has none), and `body`, the offset after its `=>` or of its `{`; `undefined` when no body follows. A `return`, `throw`, `try`, `do`, `yield`, `let`, `const`, `var`, `class` or `function` after the `:` is a `case`'s statement, not a type.
+  - `initializerStart(masked, from)`: where the initializer of a name declared just before `from` starts, past an optional type and the `=`, at any distance, or `undefined`.
+  - `resolve(lexed, name, at)`: of the declarations of `name` whose scope holds `at`, the innermost; `undefined` when none does or two share that scope. It returns its `kind` (`const`, `let`, `var`, `parameter`, `import`, or `declaration` for a function or class), its `scope` as `[start, end)` and, for `const`, `let` or `var` directly before the name with a value, its `init` text.
+    - `const`, `let`, functions and classes are scoped to their block or `for` statement, `var` to its function or class's `static` block, an import to the file, and a parameter to its parameter list and body. The words declaring a name may be any distance apart.
     - A declaration list goes on after an initializer's `,`, on any line, and ends at a line break that ends the statement.
     - An import declares its default name, its `* as` name and the names in its braces, only `a` in `x as a`. The `type`, `source` or `defer` before them, its attributes, `import.meta`, `import(…)` and `export { … }` declare nothing.
     - A destructuring pattern declares the names it binds, at any depth, and a rest element's: not a key (a name, string, number or computed key) or a default value.
     - A comma inside type arguments or type parameters ends no declarator, parameter or pattern element, so `T` in `const m: Map<string, T>` is not a declaration, nor is a return type before `=>`.
-    - A property after a `.` is not a declaration. A name is matched whole, `$` and non-ASCII letters counting as part of it, and the empty name has no declaration.
-  - **Limit:** the body of an arrow function or `for` statement without braces ends where `expressionEnd` ends it, also inside it: at a comma in type arguments (`(a) => new Map<K, V>(a)`), at the first line break of a template literal, or after the `)` of an `if (…)` whose statement is on the next line. A use after that misses its names. An `init` is cut there too: `const m = new Map<K, V>()` gives `new Map<K`.
+    - A property after `.` is no declaration. A name is matched whole, `$` and non-ASCII letters included, and the empty name has none.
+  - **Limit:** `a < b, c > [d]` is read as type arguments. Without `;`, a type after `as` may run over the next line. From the `b` of `c ? a = b : d`, `expressionEnd` passes the `:`.
   - **Limit:** a name declared by `using`, `enum` or `namespace`, and a parameter after a decorator, are not declarations. A function or class expression's name is also declared in the brackets around it.
-  - **Limit:** an object literal's method named `if`, `for`, `while`, `switch`, `with` or `catch` is read as that statement: its `var`s belong to the function around the object, and only `catch`'s parameters are declarations. A call without `;` before a block on the next line is read as a function with that body.
+  - **Limit:** an object literal's method named `if`, `for`, `while`, `switch`, `with` or `catch` is read as that statement: its `var`s belong to the enclosing function, and only `catch`'s parameters are declarations. A call without `;` before a block on the next line is read as a function with that body.
   - **Limit:** in a class, the parameters of a method with a return type are not declarations when it has type parameters or a space after its `?` (`m?<U>(a): T {}`), or follows an untyped optional member without `;` (`n?`). Nor is `a` in `c ? (p) : (a) => (b): U => a`.
   - **Limit:** a parameter of a function type is taken for a function's, scoped to its list and what follows its `=>` (the last `a` in `(g: (a: T) => void = () => a) => {}`), unless the type is in the annotation of a `const`, `let` or `var`, in the return type of a function with a body, in a type alias after its `=`, in an interface's body, or in the annotation of a class property without a decorator, not after such an `n?`, whose name is an ASCII identifier or `#` name.
 
