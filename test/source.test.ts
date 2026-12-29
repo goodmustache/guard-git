@@ -101,14 +101,86 @@ describe("source tokenizer [GUARD-048]", () => {
   });
 
   it.each([
+    '[.../"/]; y("d");',
+    'f(.../"/.exec(s)); y("d");',
+    '[...await /"/]; y("d");',
+    'p / /"/; y("d");',
+    'p / /* c */ /"/; y("d");',
+    'p / !/"/; y("d");',
+    '/"/ / /"/; y("d");',
+    'for await (const a of b) /"/.test(s); y("d");',
+    'for /* c */ await\n(const a of b) /"/.test(s); y("d");',
+    'if (ok) !/"/.test(s); y("d");',
+    'while (ok) !/"/.test(s); y("d");',
+    'for (const a of b) !/"/.test(s); y("d");',
+    'for await (const a of b) !/"/.test(s); y("d");',
+    'with (o) ! /"/.test(s); y("d");',
+    'a\n!/"/.test(s); y("d");',
+    'f(a)\r\n  ! /"/.test(s); y("d");',
+    'a[0] /* c */\n!!/"/.test(s); y("d");',
+    'a = b!\n!/"/.test(s); y("d");',
+    'a\r!/"/.test(s); y("d");',
+    'while (ok) { break\n/"/.test(s); y("d"); }',
+    'while (ok) { continue\n/"/.test(s); y("d"); }',
+    'debugger\n/"/.test(s); y("d");',
+    'function f() { return\u00a0/"/.test(s); } y("d");',
+    'function f() { \u00a0return /"/.test(s); } y("d");',
+    'function f() { if (a) b(); else\u00a0return /"/.test(s); } y("d");',
+    'a = !!/"/.test(s); y("d");',
+  ])(
+    "[GUARD-048] the last slashes before the call open a regex in %j",
+    (source) => {
+      expect(lex(source).masked).toBe(
+        source
+          .replace("/* c */", "       ")
+          .replaceAll('/"/', "/ /")
+          .replace('"d"', '" "'),
+      );
+    },
+  );
+
+  it.each([
     'i++ / 2; c("d") / 1;',
     'i-- / 2; c("d") / 1;',
     'x.if(a) / 2; c("d") / 1;',
+    'x.if(a)! / 2; c("d") / 1;',
+    'this.#if(a) / 2; c("d") / 1;',
+    'await (a) / 2; c("d") / 1;',
+    'o.for.await (a) / 2; c("d") / 1;',
+    'o.for\nawait (a) / 2; c("d") / 1;',
+    'o.default / 2; c("d") / 1;',
+    'o\n  . default / 2; c("d") / 1;',
+    'o?.in / 2; c("d") / 1;',
+    '1. / 2; c("d") / 1;',
+    '1..in / 2; c("d") / 1;',
+    'this.#in / 2; c("d") / 1;',
+    'o.default! / 2; c("d") / 1;',
+    'this.#in! / 2; c("d") / 1;',
+    'o.break / 2; c("d") / 1;',
+    'é / 2; c("d") / 1;',
+    'é! / 2; c("d") / 1;',
+    'éin / 2; c("d") / 1;',
+    '\u{1d49c}! / 2; c("d") / 1;',
+    '\u{1d49c}in / 2; c("d") / 1;',
+    'a\u{1d49c}in! / 2; c("d") / 1;',
+    'éif(a) / 2; c("d") / 1;',
+    'a!! / 2; c("d") / 1;',
+    'a ! ! / 2; c("d") / 1;',
+    '" "! / 2; c("d") / 1;',
+    "' '! / 2; c(\"d\") / 1;",
+    '` `! / 2; c("d") / 1;',
+    '/ /! / 2; c("d") / 1;',
+    'a!\n/ 2; c("d") / 1;',
+    '/ / / 2; c("d") / 1;',
+    '/ /\n  / 2; c("d") / 1;',
+    '/ /g / 2; c("d") / 1;',
+    '/ /.exec(s) / 2; c("d") / 1;',
   ])("[GUARD-048] a slash divides in %j", (source) => {
     expect(lex(source).masked).toBe(source.replace('"d"', '" "'));
   });
 
   it.each([
+    ["#!/usr/bin/env bun\ny();", "#!/   /bin/env bun\ny();"],
     ["x = 'a\ny();", "x = ' \ny();"],
     ["a = /b\ny();", "a = /b\ny();"],
     ["a /* b c", "a       "],
