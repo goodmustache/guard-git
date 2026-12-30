@@ -698,8 +698,12 @@ describe("wf wt rm --discard-commits [GUARD-041]", () => {
     commit(dir, "one.txt");
     const one = git(dir, "rev-parse", "HEAD");
     git(dir, "push", "-q", "origin", "s1");
+    // No tag may stand in for the remote branch.
+    git(dir, "tag", "origin/main");
     const r = w.wf(["rm", "s1", "--discard-commits"]);
     expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain("beta: not in origin/main:\n");
+    expect(r.out).not.toContain("alpha: not in origin/main");
     expect(r.out).toContain(`commit: ${one} "one.txt"\n`);
     for (const repo of ["alpha", "beta"]) {
       expect(existsSync(w.tree(repo, "s1")), repo).toBe(false);
@@ -732,6 +736,44 @@ describe("wf wt rm --discard-commits [GUARD-041]", () => {
         ),
       ).toHaveLength(23);
     }
+  });
+
+  it("[GUARD-041] prints no count for exactly 20 commits", () => {
+    const w = withTrees("s1");
+    const dir = w.tree("alpha", "s1");
+    for (let i = 0; i < 20; i++)
+      git(dir, "commit", "-q", "--allow-empty", "-m", `c${i}`);
+    const r = w.wf(["rm", "s1", "alpha"]);
+    expect(r.out.match(/commit: /g)).toHaveLength(20);
+    expect(r.out).not.toContain("more");
+  });
+
+  it("[GUARD-041] lists a signed commit alone when git log shows signatures", () => {
+    const w = withTrees("s1");
+    const dir = w.tree("alpha", "s1");
+    commit(dir, "one.txt");
+    w.stub("fake-gpg", "echo 'gpg: a signature' >&2\nexit 1");
+    git(dir, "config", "gpg.program", "fake-gpg");
+    git(dir, "config", "log.showSignature", "true");
+    writeFileSync(
+      join(w.base, "signed"),
+      `${git(dir, "cat-file", "commit", "HEAD").replace(
+        "\n\n",
+        "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n",
+      )}\n`,
+    );
+    const signed = git(
+      dir,
+      "hash-object",
+      "-t",
+      "commit",
+      "-w",
+      join(w.base, "signed"),
+    );
+    git(dir, "reset", "-q", "--hard", signed);
+    const r = w.wf(["rm", "s1", "alpha"]);
+    expect(r.out).toContain(`  commit: ${signed} "one.txt"\n`);
+    expect(r.out.match(/commit: /g)).toHaveLength(1);
   });
 
   it("[GUARD-041] removes a detached worktree with commits, and leaves the branches", () => {
@@ -868,6 +910,8 @@ describe("wf wt rm --discard-commits [GUARD-041]", () => {
     const alpha = join(w.ws, "alpha");
     commit(dir, "one.txt");
     const one = git(dir, "rev-parse", "HEAD");
+    // A tag of the branch's name stays where the branch was.
+    git(alpha, "tag", "s1", one);
     shimGit(
       w,
       '"worktree remove"*',
@@ -880,6 +924,8 @@ describe("wf wt rm --discard-commits [GUARD-041]", () => {
       `alpha: branch "s1" kept: it is no longer at ${one}\n`,
     );
     expect(existsSync(dir)).toBe(false);
-    expect(git(alpha, "log", "-1", "--format=%s", "s1")).toBe("late");
+    expect(git(alpha, "log", "-1", "--format=%s", "refs/heads/s1")).toBe(
+      "late",
+    );
   });
 });

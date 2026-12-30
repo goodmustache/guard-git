@@ -276,6 +276,17 @@ describe("wf commit [GUARD-040]", () => {
     expect(status(repo)).toBe("?? a.txt");
   });
 
+  it("[GUARD-040] refuses a staged file that only a pattern would match", () => {
+    const repo = makeRepo();
+    write(repo, "*", "star\n");
+    write(repo, "a.txt", "a\n");
+    git(repo, "add", "a.txt");
+    const r = wf(repo, ["-F", "-", "*"], "m\n");
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('"a.txt"');
+    expect(status(repo)).toBe("A  a.txt\n?? *");
+  });
+
   it("[GUARD-040] refuses when the paths hold no change", () => {
     const repo = makeRepo();
     const r = wf(repo, ["-F", "-", "base.txt"], "m\n");
