@@ -508,11 +508,28 @@ describe("group", () => { afterAll(() => check(shared)); it("in it", () => {}); 
     expect(r.status).toBe(1);
   });
 
+  it("[GUARD-039] never runs a shell file to check that it parses", async () => {
+    // Run, they would fail like a file that does not parse.
+    const files = {
+      "run.sh": "echo one\nexit 3\n",
+      "hook-sh": "#!/bin/sh\necho one\nexit 3\n",
+    };
+    const repo = repository({ ...BASIC, ...files, ...reader(files) });
+    const r = await mutate(
+      repo,
+      ["-"],
+      Object.keys(files).map((file) => reads(file, "two")),
+    );
+    expect(r.stdout).toContain("2 mutants: 2 killed");
+    expect(r.status).toBe(0);
+  });
+
   it("[GUARD-039] leaves files unchecked that do not parse unmutated or have no parser", async () => {
     const files = {
       "broken.yml": "on: [one\n",
       "broken.sh": "if one\n",
       "zsh.sh": "#!/bin/zsh\necho one\n",
+      "run.shx": "echo one\n",
       // Only the first line names the program that runs the file.
       "hook-py": "#!/usr/bin/env python3\nbash one\n",
     };
