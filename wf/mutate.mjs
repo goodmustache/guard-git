@@ -19,6 +19,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import {
+  basename,
   dirname,
   extname,
   isAbsolute,
@@ -311,7 +312,11 @@ async function selected(context, { dir, files }) {
   return found;
 }
 
-/** One Vitest run of the named files under one test lock slot, on a pristine copy that `apply` then changes. */
+/**
+ * One Vitest run of the named files under one test lock slot, on a pristine copy that `apply` then changes. `outside` is
+ * the first file that failed though none of its tests did, and some passed, with the `message` of its error, which is empty when
+ * a describe failed. Vitest reports a worker that died after them the same way, but counts it as an unhandled error.
+ */
 async function runTests(context, one, apply) {
   const { dir, files, name } = one;
   const { copy, logs } = context;
@@ -340,22 +345,67 @@ async function runTests(context, one, apply) {
     }
     const passed = new Map(files.map((f) => [f, 0]));
     const failed = [];
-    for (const { name: path, assertionResults } of results?.testResults ?? []) {
+    let outside;
+    for (const {
+      name: path,
+      status: state,
+      message,
+      assertionResults,
+    } of results?.testResults ?? []) {
       const file = named.get(path);
       if (file === undefined) continue;
+      const has = (status) => assertionResults.some((t) => t.status === status);
+      if (
+        state === "failed" &&
+        has("passed") &&
+        !has("failed") &&
+        !has("pending")
+      )
+        outside ??= { file, message };
       for (const { status, fullName } of assertionResults)
         if (status === "failed") failed.push(fullName.trim());
         else if (status === "passed") passed.set(file, passed.get(file) + 1);
     }
-    return { ...result, passed, failed, missing: [] };
+    const { counts } = failures(readFileSync(result.log, "utf8"));
+    if (counts.some((line) => line.startsWith("Errors"))) outside = undefined;
+    return { ...result, passed, failed, outside, missing: [] };
   });
 }
 
-/** The first line of a run's output that says why it failed. */
-function reason({ log, code, passed }) {
+/**
+ * The error under the first `FAIL` line of `file` in Vitest's summary, or
+ * undefined. Vitest prints a project's name before the path, and the path
+ * relative to its own root, so the longest end of `file` that is printed counts.
+ */
+function errorOf(text, file) {
+  // What the tests print comes before the summary.
+  const summary = text.lastIndexOf(" Failed Suites ");
+  if (summary === -1) return undefined;
+  const { lines } = failures(text.slice(summary));
+  const printed = lines.map((line) =>
+    line.startsWith(" FAIL ") ? line.split(/ (?:>|\[) /, 1)[0] : "",
+  );
+  for (const parts = file.split("/"); parts.length > 0; parts.shift()) {
+    const path = parts.join("/");
+    const at = printed.findIndex(
+      (p) => p.endsWith(` ${path}`) || p.endsWith(`/${path}`),
+    );
+    // Files that fail with the same error share the line after their `FAIL` lines.
+    if (at !== -1)
+      return lines.find((l, i) => i > at && !l.startsWith(" FAIL "));
+  }
+  return undefined;
+}
+
+/** The first line of a run's output that says why it failed, or why `outside` did. */
+function reason({ log, code, passed, outside }) {
+  const message = stripVTControlCharacters(outside?.message ?? "").trim();
+  if (message !== "") return escapeForLog(message.split("\n", 1)[0].trim());
   const text = stripVTControlCharacters(readFileSync(log, "utf8"));
+  const { lines } = failures(text);
   const line =
-    failures(text).lines.find((l) => /Error\b/.test(l)) ??
+    (outside && errorOf(text, outside.file)) ??
+    lines.find((l) => /Error\b/.test(l)) ??
     text.split("\n").find((l) => /Error\b|No test files found/.test(l));
   if (line !== undefined) return escapeForLog(line.trim());
   return code === 0 && total(passed) === 0 ? "no test ran" : `exit ${code}`;
@@ -391,6 +441,11 @@ async function verdict(context, mutant, apply) {
       return ["killed", `: timed out after ${context.timeout} s`];
     if (result.failed.length > 0)
       return ["killed", `: ${named(result.failed)}`];
+    if (result.outside !== undefined)
+      return [
+        "killed",
+        `: ${shown(result.outside.file)} failed outside its tests: ${reason(result)}`,
+      ];
     if (result.code !== 0) error ??= `: ${reason(result)}; log: ${result.log}`;
     passed += total(result.passed);
   }
@@ -417,14 +472,34 @@ const LOADERS = {
   tsx: "tsx",
 };
 
-/** Why `source` does not parse as `file`, null when it does, or undefined when there is no parser for the file. */
-function syntaxError(file, source) {
+/** The shell that reads `source`, which a `#!` line names before the extension does, or undefined when it is neither sh nor bash. */
+function shellOf(file, source) {
+  if (!source.startsWith("#!"))
+    return /\.(?:ba)?sh$/.test(file) ? "bash" : undefined;
+  const words = source.slice(2).split("\n", 1)[0].split(/\s+/);
+  return words
+    .map((word) => basename(word))
+    .find((word) => word === "sh" || word === "bash");
+}
+
+/** Why `source` does not parse as `file`, null when it does, or undefined when nothing here can parse the file. */
+async function syntaxError(file, source) {
   const kind = extname(file).slice(1);
   try {
     if (kind === "json") JSON.parse(source);
+    else if (kind === "yml" || kind === "yaml") Bun.YAML.parse(source);
     else if (Object.hasOwn(LOADERS, kind))
       new Bun.Transpiler({ loader: LOADERS[kind] }).transformSync(source);
-    else return undefined;
+    else {
+      const shell = shellOf(file, source);
+      if (shell === undefined) return undefined;
+      const result = await start(shell, ["-n"], { input: source }).catch(
+        () => ({ code: null }),
+      );
+      if (result.code === null) return undefined;
+      if (result.code !== 0)
+        return escapeForLog(result.stderr.trim().split("\n")[0]);
+    }
   } catch (e) {
     return escapeForLog(String(e.errors?.[0]?.message ?? e.message));
   }
@@ -478,8 +553,8 @@ async function mutateAll({ copy, list, timeout, every, out }) {
         source.slice(0, at) + replace + source.slice(at + find.length);
       // Only a parser that takes the file as it is can tell whether the mutant broke it.
       const broken =
-        syntaxError(file, source) === null
-          ? syntaxError(file, mutated)
+        (await syntaxError(file, source)) === null
+          ? await syntaxError(file, mutated)
           : undefined;
       if (typeof broken === "string")
         result = ["ERROR", `: ${shown(file)} does not parse: ${broken}`];

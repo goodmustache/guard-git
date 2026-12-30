@@ -178,6 +178,35 @@ async function until(done: () => boolean): Promise<void> {
 }
 
 describe("wf mutate with a list [GUARD-039]", () => {
+  /** A test file with a test that passes and `body`, where `check` throws once `add` is mutated. */
+  const hooks = (
+    body: string,
+  ) => `import { afterAll, beforeAll, describe } from "vitest";
+${testFile(
+  "../src/a.mjs",
+  "add",
+  `const check = (error = new Error("leaked")) => { if (add(2, 3) !== 5) throw error; };
+it("passes", () => expect(add).toBeDefined());
+${body}`,
+)}`;
+
+  /** A test file with a test for each of `files`, that the file holds "one". */
+  const reader = (files: Record<string, string>) => ({
+    "test/read.test.ts": `import { readFileSync } from "node:fs";
+import { expect, it } from "vitest";
+it.each(${JSON.stringify(Object.keys(files))})("reads %s", (file) =>
+  expect(readFileSync(file, "utf8")).toContain("one"));
+`,
+  });
+
+  /** The mutant of `file` with `text` for "one". */
+  const reads = (file: string, text: string) =>
+    entry("one", text, {
+      file,
+      label: `${file} ${text}`,
+      tests: ["test/read.test.ts"],
+    });
+
   it("[GUARD-039] reports killed, SURVIVED and NOT APPLIED, and leaves the worktree alone", async () => {
     const repo = repository();
     const list = [
@@ -265,6 +294,265 @@ ${BASIC["test/a.test.ts"]}`,
     expect(r.stdout).toMatch(/ERROR "gone": .*; log: /);
     expect(r.stdout).toContain("1 errors");
     expect(r.status).toBe(1);
+  });
+
+  it.each([
+    ["afterAll", "afterAll(() => check());", "leaked"],
+    [
+      "afterAll of a describe",
+      'describe("group", () => { afterAll(() => check()); it("in it", () => {}); });',
+      "Error: leaked",
+    ],
+    [
+      "beforeAll of a describe",
+      'describe("group", () => { beforeAll(() => check()); it("in it", () => {}); });',
+      "Error: leaked",
+    ],
+    [
+      "describe that lost its tests",
+      'describe("group", () => { if (add(2, 3) === 5) it("in it", () => {}); });',
+      "Error: No test found in suite group",
+    ],
+  ])(
+    "[GUARD-039] counts a failing %s beside a passing test as killed, with its error",
+    async (_, body, error) => {
+      const repo = repository({ ...BASIC, "test/a.test.ts": hooks(body) });
+      const r = await mutate(repo, ["-"], [KILLED]);
+      expect(r.stdout).toContain(
+        `killed "plus": test/a.test.ts failed outside its tests: "${error}"\n`,
+      );
+      expect(r.status).toBe(0);
+    },
+  );
+
+  it("[GUARD-039] gives the error of the file that failed outside its tests, not another's", async () => {
+    const repo = repository({
+      ...BASIC,
+      "p/package.json": '{ "type": "module" }\n',
+      "p/src/a.mjs": A,
+      "p/test/a.test.ts": hooks(
+        "afterAll(() => check(new Error('leaked\\nmore')));",
+      ),
+      "p/test/b.test.ts": hooks("check(new Error('not loaded'));"),
+    });
+    const r = await mutate(
+      repo,
+      ["-"],
+      [
+        {
+          ...KILLED,
+          file: "p/src/a.mjs",
+          tests: ["p/test/a.test.ts", "p/test/b.test.ts"],
+        },
+      ],
+    );
+    expect(r.stdout).toContain(
+      'killed "plus": p/test/a.test.ts failed outside its tests: "leaked"\n',
+    );
+  });
+
+  it.each([
+    [
+      "with named projects",
+      'export default { test: { projects: [{ test: { name: "one", include: ["test/**/*.test.ts"] } }] } };\n',
+    ],
+    ["below another root", 'export default { root: "test" };\n'],
+  ])(
+    "[GUARD-039] gives the error of the describe that failed %s",
+    async (_, config) => {
+      const failing = (error: string) =>
+        hooks(
+          `describe("group a.test.ts", () => { afterAll(() => check(new Error("${error}"))); it("in it", () => {}); });`,
+        );
+      const repo = repository({
+        ...BASIC,
+        "vitest.config.mjs": config,
+        "test/x/a.test.ts": failing("first").replace("../src", "../../src"),
+        "test/y/a.test.ts": failing("second").replace("../src", "../../src"),
+        "test/b.test.ts": hooks(
+          'console.error(" FAIL  test/x/a.test.ts [ test/x/a.test.ts ]\\nError: harmless");',
+        ),
+      });
+      const tests = ["test/x/a.test.ts", "test/y/a.test.ts"];
+      const r = await mutate(
+        repo,
+        ["-"],
+        tests.map((test) => ({ ...KILLED, tests: [test, "test/b.test.ts"] })),
+      );
+      expect(r.stdout).toContain(
+        'killed "plus": test/x/a.test.ts failed outside its tests: "Error: first"\n',
+      );
+      expect(r.stdout).toContain(
+        'killed "plus": test/y/a.test.ts failed outside its tests: "Error: second"\n',
+      );
+      const both = await mutate(repo, ["-"], [{ ...KILLED, tests }]);
+      expect(both.stdout).toMatch(
+        /x\/a\.test\.ts failed outside its tests: "Error: first"|y\/a\.test\.ts failed outside its tests: "Error: second"/,
+      );
+    },
+  );
+
+  it("[GUARD-039] gives the error that two files share", async () => {
+    // Vitest prints an error with the same stack once, below the names of all it failed.
+    const body = `const shared = new Error("shared");
+shared.stack = "Error: shared";
+describe("group", () => { afterAll(() => check(shared)); it("in it", () => {}); });`;
+    const repo = repository({
+      ...BASIC,
+      "test/a.test.ts": hooks(body),
+      "test/b.test.ts": hooks(body),
+    });
+    const tests = ["test/a.test.ts", "test/b.test.ts"];
+    const r = await mutate(repo, ["-"], [{ ...KILLED, tests }]);
+    expect(r.stdout).toMatch(
+      /^killed "plus": test\/[ab]\.test\.ts failed outside its tests: "Error: shared"\n/,
+    );
+  });
+
+  it.each([
+    [
+      "a file-level beforeAll",
+      "beforeAll(() => check());",
+      /Error: leaked"; log: /,
+    ],
+    [
+      "a missing module",
+      'if (add(2, 3) !== 5) await import("./gone.mjs");',
+      /gone\.mjs.*; log: /,
+    ],
+    [
+      "an unhandled error",
+      "afterAll(async () => { setTimeout(check); await new Promise((r) => setTimeout(r, 500)); });",
+      /Error: leaked"; log: /,
+    ],
+    [
+      // The wait lets the worker report the tests that passed.
+      "a worker killed in afterAll",
+      'afterAll(async () => { if (add(2, 3) === 5) return; await new Promise((r) => setTimeout(r, 1000)); process.kill(process.pid, "SIGKILL"); });',
+      /; log: /,
+    ],
+  ])(
+    "[GUARD-039] calls %s ERROR, also beside a file that passes",
+    async (_, body, why) => {
+      const repo = repository({
+        ...BASIC,
+        "test/a.test.ts": hooks(body),
+        "test/b.test.ts": hooks(""),
+      });
+      const r = await mutate(
+        repo,
+        ["-"],
+        [{ ...KILLED, tests: ["test/a.test.ts", "test/b.test.ts"] }],
+      );
+      expect(r.stdout).toMatch(/^ERROR "plus": /);
+      expect(r.stdout).toMatch(why);
+      expect(r.status).toBe(1);
+    },
+  );
+
+  it("[GUARD-039] stops before any mutant when a file fails outside its tests without a mutation", async () => {
+    const repo = repository({
+      ...BASIC,
+      "test/a.test.ts": hooks(
+        "afterAll(() => { throw new Error('always'); });",
+      ),
+    });
+    const r = await mutate(repo, ["-"], [KILLED]);
+    expect(r.stdout).toMatch(
+      /^BASELINE test\/a\.test\.ts unmutated "always"; log: .*\n$/,
+    );
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-039] parses YAML and shell mutants, and calls one that breaks the syntax ERROR", async () => {
+    const files = {
+      "ci.yml": "on: one\n",
+      "ci.yaml": "on: one\n",
+      "run.sh": "cat <(echo one)\n",
+      "run.bash": "cat <(echo one)\n",
+      "hook-sh": "#!/bin/sh -e\necho one\n",
+      "hook-bash": "#!/usr/bin/env bash\ncat <(echo one)\n",
+    };
+    const repo = repository({ ...BASIC, ...files, ...reader(files) });
+    const list = Object.keys(files).flatMap((file) => [
+      reads(file, "two"),
+      reads(file, "'"),
+    ]);
+    const r = await mutate(repo, ["-"], list);
+    for (const file of Object.keys(files)) {
+      expect(r.stdout).toContain(`killed "${file} two": "reads ${file}"\n`);
+      // Then the parser's own words, which differ between shells.
+      expect(r.stdout).toContain(
+        `ERROR "${file} '": ${file} does not parse: "`,
+      );
+    }
+    expect(r.stdout).not.toContain('does not parse: ""');
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-039] leaves files unchecked that do not parse unmutated or have no parser", async () => {
+    const files = {
+      "broken.yml": "on: [one\n",
+      "broken.sh": "if one\n",
+      "zsh.sh": "#!/bin/zsh\necho one\n",
+      // Only the first line names the program that runs the file.
+      "hook-py": "#!/usr/bin/env python3\nbash one\n",
+    };
+    const repo = repository({ ...BASIC, ...files, ...reader(files) });
+    const r = await mutate(
+      repo,
+      ["-"],
+      Object.keys(files).map((file) => reads(file, "two")),
+    );
+    for (const file of Object.keys(files))
+      expect(r.stdout).toContain(
+        `UNCHECKED "${file} two": "reads ${file}"; ${file} was not checked to parse\n`,
+      );
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-039] leaves a shell file unchecked when the shell can't be started", async () => {
+    const files = {
+      "run.sh": "echo one\n",
+      "sh.sh": "#!/bin/sh\necho one\n",
+    };
+    const repo = repository({ ...BASIC, ...files, ...reader(files) });
+    const bin = tempDir("wf-mutate-bin-");
+    for (const tool of ["git", "lockf", "flock", "sh", "cat", "ps"]) {
+      const { stdout } = spawnSync("which", [tool], {
+        env: testEnv(),
+        encoding: "utf8",
+      });
+      if (stdout !== "") symlinkSync(stdout.trim(), join(bin, tool));
+    }
+    vi.stubEnv("PATH", bin);
+    const r = await mutate(
+      repo,
+      ["-"],
+      [reads("run.sh", "two"), reads("sh.sh", "two")],
+    );
+    expect(r.stdout).toContain(
+      'UNCHECKED "run.sh two": "reads run.sh"; run.sh was not checked to parse\n',
+    );
+    expect(r.stdout).toContain('killed "sh.sh two": "reads sh.sh"\n');
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-039] exits 0 when a YAML, a shell and an afterAll mutant are all killed", async () => {
+    const files = { "ci.yml": "on: one\n", "run.sh": "echo one\n" };
+    const repo = repository({
+      ...BASIC,
+      ...files,
+      ...reader(files),
+      "test/a.test.ts": hooks("afterAll(() => check());"),
+    });
+    const r = await mutate(
+      repo,
+      ["-"],
+      [reads("ci.yml", "two"), reads("run.sh", "two"), KILLED],
+    );
+    expect(r.stdout).toContain("3 mutants: 3 killed");
+    expect(r.status).toBe(0);
   });
 
   it("[GUARD-039] counts a timeout as killed and says so", async () => {
