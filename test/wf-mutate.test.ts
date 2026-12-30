@@ -325,6 +325,24 @@ ${BASIC["test/a.test.ts"]}`,
     },
   );
 
+  it.each(["{ message: 42 }", "{ message: { a: 1 } }", "undefined"])(
+    "[GUARD-039] counts an afterAll that throws %s as killed",
+    async (thrown) => {
+      const repo = repository({
+        ...BASIC,
+        "test/a.test.ts": hooks(
+          `afterAll(() => { if (add(2, 3) !== 5) throw ${thrown}; });`,
+        ),
+      });
+      const r = await mutate(repo, ["-"], [KILLED]);
+      expect(r.stdout).toMatch(
+        /^killed "plus": test\/a\.test\.ts failed outside its tests/,
+      );
+      expect(r.stdout).toContain("1 mutants: 1 killed");
+      expect(r.status).toBe(0);
+    },
+  );
+
   it("[GUARD-039] gives the error of the file that failed outside its tests, not another's", async () => {
     const repo = repository({
       ...BASIC,

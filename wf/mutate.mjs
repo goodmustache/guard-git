@@ -399,7 +399,9 @@ function errorOf(text, file) {
 
 /** The first line of a run's output that says why it failed, or why `outside` did. */
 function reason({ log, code, passed, outside }) {
-  const message = stripVTControlCharacters(outside?.message ?? "").trim();
+  // A thrown value need not be an Error, so its message can be anything.
+  const thrown = typeof outside?.message === "string" ? outside.message : "";
+  const message = stripVTControlCharacters(thrown).trim();
   if (message !== "") return escapeForLog(message.split("\n", 1)[0].trim());
   const text = stripVTControlCharacters(readFileSync(log, "utf8"));
   const { lines } = failures(text);
