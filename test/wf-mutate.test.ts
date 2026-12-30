@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// `wf mutate` on temporary repositories, with the real Vitest of this repository (GUARD-039).
+// `wf mutate` on temporary repositories, with the real Vitest of this repository (GUARD-039, GUARD-052).
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
@@ -765,8 +765,8 @@ interface Listed {
   tests: string[];
 }
 
-describe("wf mutate --changed [GUARD-039]", () => {
-  it("[GUARD-039] lists the mutations of the added lines with the tests that import them", async () => {
+describe("wf mutate --changed [GUARD-052]", () => {
+  it("[GUARD-052] lists the mutations of the added lines with the tests that import them", async () => {
     const repo = changedRepository();
     const r = await mutate(repo, ["--changed", "--dry-run"]);
     expect(r.status).toBe(0);
@@ -785,7 +785,7 @@ describe("wf mutate --changed [GUARD-039]", () => {
     expect(copies(r.tmp)).toEqual([]);
   });
 
-  it("[GUARD-039] takes the default base from a branch, not from a tag of the same name", async () => {
+  it("[GUARD-052] takes the default base from a branch, not from a tag of the same name", async () => {
     const repo = changedRepository();
     git(repo, "tag", "main");
     git(repo, "tag", "origin/main");
@@ -795,7 +795,7 @@ describe("wf mutate --changed [GUARD-039]", () => {
     expect(JSON.parse(r.stdout)).toHaveLength(5);
   });
 
-  it("[GUARD-039] runs the list it builds", async () => {
+  it("[GUARD-052] runs the list it builds", async () => {
     const r = await mutate(changedRepository(), [
       "--changed",
       "--base",
@@ -808,7 +808,7 @@ describe("wf mutate --changed [GUARD-039]", () => {
     expect(r.status).toBe(1);
   });
 
-  it("[GUARD-039] accepts an importing test file whose tests are all skipped", async () => {
+  it("[GUARD-052] accepts an importing test file whose tests are all skipped", async () => {
     const repo = changedRepository();
     put(repo, {
       "test/skipped.test.ts": testFile(
@@ -822,7 +822,7 @@ describe("wf mutate --changed [GUARD-039]", () => {
     expect(r.status).toBe(0);
   });
 
-  it("[GUARD-039] caps the list and says how many it left out", async () => {
+  it("[GUARD-052] caps the list and says how many it left out", async () => {
     const repo = changedRepository();
     const dry = await mutate(repo, ["--changed", "--max", "2", "--dry-run"]);
     expect(JSON.parse(dry.stdout)).toHaveLength(2);
@@ -833,7 +833,7 @@ describe("wf mutate --changed [GUARD-039]", () => {
     expect(r.status).toBe(0);
   });
 
-  it("[GUARD-039] reads the working state, not tests, docs, comments or strings, and reports a module no test imports", async () => {
+  it("[GUARD-052] reads the working state, not tests, docs, comments or strings, and reports a module no test imports", async () => {
     const repo = changedRepository();
     git(repo, "checkout", "-q", "main");
     put(repo, {
@@ -855,14 +855,14 @@ export const text = "if (a < b) f(a, b)";
     expect(r.status).toBe(1);
   });
 
-  it("[GUARD-039] says so when the change has nothing to mutate", async () => {
+  it("[GUARD-052] says so when the change has nothing to mutate", async () => {
     const repo = repository();
     const r = await mutate(repo, ["--changed"]);
     expect(r.stdout).toBe("no mutants to run: nothing was checked\n");
     expect(r.status).toBe(0);
   });
 
-  it("[GUARD-039] makes a find that occurs once for a repeated line", async () => {
+  it("[GUARD-052] makes a find that occurs once for a repeated line", async () => {
     const repo = repository();
     const line = "export const f = (a) => {\n  if (a) return 1;\n";
     put(repo, {
