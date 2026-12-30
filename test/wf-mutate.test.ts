@@ -633,6 +633,7 @@ it("reads", () => expect(readFileSync("src/c.svelte", "utf8")).toContain("one"))
     [["-", "--base", "main"]],
     [["-", "--dry-run"]],
     [["--changed", "--max", "0"]],
+    [["-", "no-such-list.json"]],
     [["--nope"]],
     [["no-such-list.json"]],
   ])("[GUARD-039] prints the usage and exits 2 for %j", async (args) => {
@@ -757,6 +758,21 @@ function changedRepository(): string {
   return repo;
 }
 
+/** A repository with two new modules of one mutant each: `low` has a test that kills it, `high` has none. */
+function twoFiles(): string {
+  const repo = repository();
+  put(repo, {
+    "src/low.mjs": "export const low = (n) => n < 2;\n",
+    "src/high.mjs": "export const high = (n) => n > 2;\n",
+    "test/low.test.ts": testFile(
+      "../src/low.mjs",
+      "low",
+      `it("low", () => expect([low(1), low(2)]).toEqual([true, false]));`,
+    ),
+  });
+  return repo;
+}
+
 interface Listed {
   label: string;
   file: string;
@@ -809,15 +825,16 @@ describe("wf mutate --changed [GUARD-052]", () => {
   });
 
   it("[GUARD-052] accepts an importing test file whose tests are all skipped", async () => {
-    const repo = changedRepository();
+    const repo = twoFiles();
+    rmSync(join(repo, "src/high.mjs"));
     put(repo, {
       "test/skipped.test.ts": testFile(
-        "../src/index.mjs",
-        "id",
-        `it.skip("id", () => expect(id(1)).toBe(1));`,
+        "../src/low.mjs",
+        "low",
+        `it.skip("low", () => expect(low(1)).toBe(true));`,
       ),
     });
-    const r = await mutate(repo, ["--changed", "--max", "1"]);
+    const r = await mutate(repo, ["--changed"]);
     expect(r.stdout).toContain("1 mutants: 1 killed");
     expect(r.status).toBe(0);
   });
@@ -830,7 +847,97 @@ describe("wf mutate --changed [GUARD-052]", () => {
     const r = await mutate(repo, ["--changed", "--max", "1"]);
     expect(r.stdout).toContain("1 mutants: 1 killed");
     expect(r.stdout).toContain("left out 4 mutants over --max 1");
+    expect(dry.status).toBe(0);
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-052] exits 1 when --max leaves out every mutant", async () => {
+    const r = await mutate(changedRepository(), ["--changed", "--max", "0.5"]);
+    expect(r.stdout).toContain("left out 5 mutants over --max 0");
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-052] limits the list to the named files", async () => {
+    const repo = twoFiles();
+    const dry = await mutate(repo, ["--changed", "./src/low.mjs", "--dry-run"]);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect((JSON.parse(dry.stdout) as Listed[]).map((m) => m.file)).toEqual([
+      "src/low.mjs",
+    ]);
+    expect(dry.stderr).toBe("");
+    const r = await mutate(repo, ["--changed", "src/low.mjs"]);
+    expect(r.stdout).toContain("1 mutants: 1 killed");
+    expect(r.stdout).not.toContain("NO TESTS");
     expect(r.status).toBe(0);
+    const both = await mutate(repo, [
+      "--changed",
+      "src/low.mjs",
+      "src/high.mjs",
+      "--dry-run",
+    ]);
+    expect(JSON.parse(both.stdout)).toHaveLength(1);
+    expect(both.stderr).toContain('NO TESTS "src/high.mjs"');
+  });
+
+  it("[GUARD-052] reports a named file that no test imports", async () => {
+    const r = await mutate(twoFiles(), ["--changed", "src/high.mjs"]);
+    expect(r.stdout).toBe(
+      'NO TESTS "src/high.mjs": no test imports it; 1 mutants not run\nno mutants to run: nothing was checked\n',
+    );
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-052] caps the list of the named files", async () => {
+    const r = await mutate(changedRepository(), [
+      "--changed",
+      "src/c.mjs",
+      "--max",
+      "1",
+    ]);
+    expect(r.stdout).toContain("1 mutants: 1 killed");
+    expect(r.stdout).toContain("left out 4 mutants over --max 1");
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-052] says that nothing was checked for a named file with no mutations", async () => {
+    const repo = twoFiles();
+    put(repo, { "src/plain.mjs": "export const one = 1;\n" });
+    const r = await mutate(repo, ["--changed", "src/plain.mjs"]);
+    expect(r.stdout).toBe("no mutants to run: nothing was checked\n");
+    expect(r.status).toBe(0);
+  });
+
+  it.each([
+    ["src/none.mjs", "is not a file of the working tree"],
+    ["src", "is not a file of the working tree"],
+    ["-", "is not a file of the working tree"],
+    ["test/c.test.ts", "--changed reads no lines of"],
+    ["package.json", "--changed reads no lines of"],
+    ["src/index.mjs", "--changed reads no lines of"],
+    ["src/cut.mjs", "--changed reads no lines of"],
+    ["src/empty.mjs", "--changed reads no lines of"],
+    ["src/link.mjs", "--changed reads no lines of"],
+  ])("[GUARD-052] refuses the file %s and runs nothing", async (file, why) => {
+    const repo = changedRepository();
+    git(repo, "checkout", "-q", "main");
+    put(repo, { "src/cut.mjs": "export const a = 1;\nexport const b = 2;\n" });
+    git(repo, "add", "src/cut.mjs");
+    git(repo, "commit", "-qm", "cut");
+    put(repo, {
+      "src/c.mjs": CHANGED,
+      "src/cut.mjs": "export const a = 1;\n",
+      "src/empty.mjs": "",
+      "package.json": '{ "type": "module", "private": true }\n',
+    });
+    symlinkSync("c.mjs", join(repo, "src/link.mjs"));
+    const r = await mutate(repo, ["--changed", "src/c.mjs", file]);
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe("");
+    expect(r.stderr).toContain(why);
+    expect(r.stderr).toContain(file);
+    expect(r.stderr).toContain("wf mutate --changed [files…]");
+    expect(r.stderr).toContain("leaves mutants out exits 1");
+    expect(copies(r.tmp)).toEqual([]);
   });
 
   it("[GUARD-052] reads the working state, not tests, docs, comments or strings, and reports a module no test imports", async () => {
@@ -852,6 +959,13 @@ export const text = "if (a < b) f(a, b)";
     expect(r.stdout).toBe(
       'NO TESTS "src/lonely.mjs": no test imports it; 1 mutants not run\nno mutants to run: nothing was checked\n',
     );
+    expect(r.status).toBe(1);
+  });
+
+  it("[GUARD-052] exits 1 for a module no test imports, though every mutant that ran was killed", async () => {
+    const r = await mutate(twoFiles(), ["--changed"]);
+    expect(r.stdout).toContain('NO TESTS "src/high.mjs"');
+    expect(r.stdout).toContain("1 mutants: 1 killed");
     expect(r.status).toBe(1);
   });
 

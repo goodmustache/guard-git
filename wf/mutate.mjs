@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// `wf mutate`: whether the named tests fail for each mutant, run in a scratch copy of the working tree (GUARD-039).
+// `wf mutate`: whether the named tests fail for each mutant, run in a scratch copy of the working tree (GUARD-039, GUARD-052).
 import {
   chmodSync,
   constants,
@@ -40,10 +40,11 @@ import {
 } from "./run.mjs";
 
 export const usage = `usage: wf mutate <list.json|-> [--timeout seconds]
-       wf mutate --changed [--base ref] [--max n] [--dry-run] [--timeout seconds]
+       wf mutate --changed [files…] [--base ref] [--max n] [--dry-run] [--timeout seconds]
 A list entry is { label?, file, find, replace, tests: [files], name? }; paths are relative to the repository's top level, and
 name is Vitest's test name pattern. --timeout (default 120) is for each test run. --changed mutates the lines added since base
-(default origin/HEAD, origin/main or main); --max (default 20) caps its list.`;
+(default origin/HEAD, origin/main or main), in the files if any are given; --max (default 20) caps its list, and a run that
+leaves mutants out exits 1.`;
 
 const DEFAULT_TIMEOUT = 120;
 const DEFAULT_MAX = 20;
@@ -713,10 +714,23 @@ function testsOf(by, file) {
     .sort((a, b) => a.localeCompare(b));
 }
 
-/** The list `--changed` builds, and the changed modules with mutations that no test imports. */
-async function changedList(root, base) {
+/**
+ * The list `--changed` builds, and the changed modules with mutations that no test imports; of the `named` files alone, if
+ * there are any.
+ */
+async function changedList(root, base, named) {
   const since = await baseCommit(root, base);
   const files = await treeFiles(root);
+  const wanted = new Map(named.map((path) => [normalize(path), path]));
+  for (const [file, path] of wanted)
+    if (!files.includes(file))
+      throw new Refused(`${shown(path)} is not a file of the working tree`);
+  const unread = (file) => {
+    if (wanted.has(file))
+      throw new Refused(
+        `--changed reads no lines of ${shown(wanted.get(file))}`,
+      );
+  };
   const names = async (args) => {
     const { code, stdout, stderr } = await tryGit(args, { cwd: root });
     if (code !== 0) throw new Error(`git failed: ${escapeForLog(stderr)}`);
@@ -740,9 +754,15 @@ async function changedList(root, base) {
   const list = [];
   const untested = [];
   for (const file of files.sort((a, b) => a.localeCompare(b))) {
-    if (!isSource(file) || !(changed.has(file) || untracked.has(file)))
+    if (wanted.size > 0 && !wanted.has(file)) continue;
+    if (
+      !isSource(file) ||
+      !(changed.has(file) || untracked.has(file)) ||
+      !lstatSync(join(root, file)).isFile()
+    ) {
+      unread(file);
       continue;
-    if (!lstatSync(join(root, file)).isFile()) continue;
+    }
     const text = readFileSync(join(root, file), "utf8");
     const lines = text.split("\n");
     const added = await addedLines(
@@ -752,6 +772,7 @@ async function changedList(root, base) {
       untracked.has(file),
       lines.length,
     );
+    if (text === "" || added.length === 0) unread(file);
     const mutants = added.flatMap((i) =>
       mutations(lines[i] ?? "").map(([what, mutated]) => ({
         label: `${file}:${i + 1} ${what}`,
@@ -793,7 +814,7 @@ function parse(args) {
     throw new Refused(errorForLog(e));
   }
   const { values, positionals } = parsed;
-  if (positionals.length !== (values.changed ? 0 : 1))
+  if (!values.changed && positionals.length !== 1)
     throw new Refused("give one list, or --changed");
   if (
     !values.changed &&
@@ -803,6 +824,7 @@ function parse(args) {
   return {
     ...values,
     source: positionals[0],
+    files: positionals,
     timeout: positive(values.timeout, DEFAULT_TIMEOUT, "--timeout"),
     max: Math.floor(positive(values.max, DEFAULT_MAX, "--max")),
   };
@@ -830,7 +852,11 @@ export async function run(args, { root, out, err }) {
     let untested = [];
     let over = 0;
     if (options.changed) {
-      ({ list, untested } = await changedList(root, options.base));
+      ({ list, untested } = await changedList(
+        root,
+        options.base,
+        options.files,
+      ));
       over = Math.max(0, list.length - max);
       list = list.slice(0, max);
     } else list = readList(root, options.source);
@@ -849,7 +875,7 @@ export async function run(args, { root, out, err }) {
     for (const line of skipped) out(line);
     if (list.length === 0) {
       out("no mutants to run: nothing was checked");
-      return untested.length === 0 ? 0 : 1;
+      return untested.length === 0 && over === 0 ? 0 : 1;
     }
     const copy = await copyTree(root);
     const entries = list.map((entry, i) => checkEntry(copy, entry, i));
@@ -860,7 +886,7 @@ export async function run(args, { root, out, err }) {
       every: !options.changed,
       out,
     });
-    return all && untested.length === 0 ? 0 : 1;
+    return all && untested.length === 0 && over === 0 ? 0 : 1;
   } catch (e) {
     if (!(e instanceof Refused)) throw e;
     err(`${e.message}\n${usage}`);
