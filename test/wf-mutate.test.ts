@@ -1099,6 +1099,114 @@ describe("wf mutate --changed [GUARD-052]", () => {
     expect(JSON.parse(r.stdout)).toHaveLength(5);
   });
 
+  it("[GUARD-052] takes the default base from origin/HEAD, then origin/main, then main", async () => {
+    const repo = repository();
+    const listed = async () => {
+      const r = await mutate(repo, ["--changed", "--dry-run"]);
+      expect(r.status, r.stderr).toBe(0);
+      return (JSON.parse(r.stdout) as Listed[]).map((m) => m.file);
+    };
+    const commit = (name: string) => {
+      put(repo, {
+        [`src/${name}.mjs`]: `export const ${name} = (n) => n < 2;\n`,
+        [`test/${name}.test.ts`]: testFile(`../src/${name}.mjs`, name, ""),
+      });
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", name);
+    };
+    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+    commit("one");
+    git(repo, "update-ref", "refs/remotes/origin/HEAD", "HEAD");
+    commit("two");
+    expect(await listed()).toEqual(["src/two.mjs"]);
+    git(repo, "update-ref", "-d", "refs/remotes/origin/HEAD");
+    expect(await listed()).toEqual(["src/one.mjs", "src/two.mjs"]);
+    git(repo, "update-ref", "-d", "refs/remotes/origin/main");
+    expect(await listed()).toEqual([]);
+  });
+
+  it("[GUARD-052] leaves out declarations, tests, configs and the directories that hold no source", async () => {
+    const line = "export const low = (n) => n < 2;\n";
+    const repo = repository();
+    put(
+      repo,
+      Object.fromEntries(
+        [
+          "src/low.mts",
+          "src/low.d.ts",
+          "src/low.d.mts",
+          "src/low.test.ts",
+          "src/low.spec.ts",
+          "src/low.config.ts",
+          ...[
+            "test",
+            "tests",
+            "e2e",
+            "__tests__",
+            "fixtures",
+            "docs",
+            "gen",
+            "dist",
+          ].flatMap((dir) => [`${dir}/low.mjs`, `src/${dir}/low.mjs`]),
+          "guard-git/low.mjs",
+          "src/guard-git/low.mjs",
+        ].map((file) => [file, line]),
+      ),
+    );
+    const r = await mutate(repo, ["--changed"]);
+    expect(r.stdout).toBe(
+      `NO TESTS "src/guard-git/low.mjs": no test imports it; 1 mutants not run
+NO TESTS "src/low.mts": no test imports it; 1 mutants not run
+no mutants to run: nothing was checked
+`,
+    );
+  });
+
+  it("[GUARD-052] gives a mutant the tests outside e2e/ that import its file by path or package name, types aside", async () => {
+    const repo = repository({
+      ...BASIC,
+      "package.json":
+        '{ "name": "@host/one", "type": "module", "exports": { ".": "./src/low.mjs", "./more": { "import": "./src/more.mjs" } } }\n',
+    });
+    put(repo, {
+      "src/low.mjs": "export const low = (n) => n < 2;\n",
+      "src/more.mjs": 'export { low } from "./low.mjs";\n',
+      "test/more.test.ts": testFile("@host/one/more", "low", ""),
+      "test/name.spec.ts": testFile("@host/one", "low", ""),
+      "test/other.test.ts": testFile("@host/one-two", "low", ""),
+      "test/path.test.ts": testFile("../src/low.mjs", "low", ""),
+      "test/types.test.ts": testFile("../src/low.mjs", "low", "").replace(
+        "import { low }",
+        "import type { low }",
+      ),
+      "e2e/low.test.ts": testFile("../src/low.mjs", "low", ""),
+    });
+    const r = await mutate(repo, ["--changed", "--dry-run"]);
+    const list = JSON.parse(r.stdout) as Listed[];
+    expect(list.map((m) => m.tests)).toEqual([
+      ["test/more.test.ts", "test/name.spec.ts", "test/path.test.ts"],
+    ]);
+  });
+
+  it("[GUARD-052] swaps each comparison and lists at most 20 mutants by default", async () => {
+    const repo = repository();
+    const swaps = ["<=", ">", ">=", "<"];
+    put(repo, {
+      "src/a.mjs": `${A}${Array.from({ length: 21 }, (_, i) => `export const f${i} = (n) => n ${swaps[i % 4]} 2;\n`).join("")}`,
+    });
+    const r = await mutate(repo, ["--changed", "--dry-run"]);
+    const list = JSON.parse(r.stdout) as Listed[];
+    expect(list).toHaveLength(20);
+    expect(list.slice(0, 4).map((m) => m.label.split(":")[1])).toEqual([
+      "3 <= to <",
+      "4 > to >=",
+      "5 >= to >",
+      "6 < to <=",
+    ]);
+    expect(list[1]?.replace).toContain("n >= 2");
+    expect(r.stderr).toContain("left out 1 mutants over --max 20");
+  });
+
   it("[GUARD-052] runs the list it builds", async () => {
     const r = await mutate(changedRepository(), [
       "--changed",
