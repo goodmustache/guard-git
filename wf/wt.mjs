@@ -507,9 +507,7 @@ async function remove({ repos, workspace }, options, cwd, out, log, note) {
     for (const line of first(commits)) out(`  ${line}`);
     const isAt = async (dir, rev) =>
       (
-        await tryGit(["-C", dir, "rev-parse", "-q", "--verify", rev], {
-          cwd: repo,
-        })
+        await tryGit(["rev-parse", "-q", "--verify", rev], { cwd: dir })
       ).stdout.trim() === tip;
     if (!(await isAt(tree.path, "HEAD"))) {
       out(`${name}: worktree: not removed: its HEAD is no longer ${tip}`);
